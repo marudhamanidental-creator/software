@@ -1,0 +1,8 @@
+# Local development: run `npm run setup:dev` instead of copying this file by hand.
+# Never commit .dev.vars. In production these are set with: wrangler secret put <NAME> --env production
+#   openssl rand -base64 32   -> PASSWORD_PEPPER, BACKUP_ENCRYPTION_KEY, WEBSITE_API_KEY
+PASSWORD_PEPPER=
+BACKUP_ENCRYPTION_KEY=
+WEBSITE_API_KEY=
+# Optional locally: without it emails are logged to the outbox but not sent.
+RESEND_API_KEY=
