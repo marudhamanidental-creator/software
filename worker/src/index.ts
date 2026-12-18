@@ -56,6 +56,13 @@ async function handleApi(req: Request, env: Env, exec: ExecutionContext): Promis
 export default {
   async fetch(req: Request, env: Env, exec: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname.startsWith("/assets/")) {
+      // A missing build file must never be answered with the app page: browsers would cache that HTML as the
+      // script for a year (immutable) and show a blank app after the next deploy.
+      const res = await env.ASSETS.fetch(req);
+      if ((res.headers.get("content-type") ?? "").includes("text/html")) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } });
+      return res;
+    }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
     try {
       return await handleApi(req, env, exec);

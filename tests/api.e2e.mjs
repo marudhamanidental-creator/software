@@ -39,7 +39,8 @@ const uniq = Date.now().toString().slice(-6);
 const mobile = `9${uniq}${String(Math.floor(Math.random() * 900) + 100)}`;
 const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 const slotTime = `${String(10 + (Number(uniq) % 10)).padStart(2, "0")}:${Number(uniq) % 2 ? "30" : "00"}`;
-const tomorrow = new Date(Date.now() + 330 * 60000 + 86400000).toISOString().slice(0, 10);
+// A future working day picked per run (with the slot above), so repeated runs against the same local DB do not collide.
+let tomorrow = (() => { const d = new Date(Date.now() + 330 * 60000 + 86400000 * (1 + (Number(uniq) % 90))); if (d.getUTCDay() === 0) d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
 let patientId, invoiceId, caseId, chartId, rxId;
 
 test("unauthenticated requests are rejected", async () => {
@@ -95,7 +96,13 @@ test("role-based access control", async () => {
 
 test("appointments: booking, overlap protection, status workflow and check-in visit", async () => {
   const body = { patientId, doctorId: "doc_arunkarthik", date: tomorrow, startTime: slotTime, durationMin: 30, kind: "scheduled", reason: "Toothache", notes: "", requestName: "", requestMobile: "" };
-  const a = await desk.post("/api/appointments", body);
+  // Earlier runs leave appointments behind; if this slot is taken, move to the next working day.
+  let a = await desk.post("/api/appointments", body);
+  for (let i = 0; a.status === 409 && i < 60; i++) {
+    const d = new Date(`${body.date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + (d.getUTCDay() === 6 ? 2 : 1));
+    body.date = tomorrow = d.toISOString().slice(0, 10);
+    a = await desk.post("/api/appointments", body);
+  }
   assert.equal(a.status, 201, JSON.stringify(a.body));
   const clash = await desk.post("/api/appointments", { ...body, startTime: slotTime.replace(/:(\d\d)$/, (_, m) => `:${String(Number(m) + 15).padStart(2, "0")}`) });
   assert.equal(clash.status, 409);
@@ -223,6 +230,23 @@ test("patient file: timeline merges every record type; attachment list loads", a
   assert.equal((await desk.get(`/api/patients/${patientId}/attachments`)).status, 200);
 });
 
+test("simple workflow: printed prescription & case sheet show in history; billing summary totals", async () => {
+  for (const docType of ["prescription", "case_sheet"]) {
+    const r = await arun.post("/api/print-jobs", { docType, docId: patientId, docLabel: "test", paper: "A4", printer: "", copies: 1 });
+    assert.ok([200, 201].includes(r.status), JSON.stringify(r.body));
+  }
+  const tl = await owner.get(`/api/patients/${patientId}/timeline`);
+  const types = new Set(tl.body.events.map((e) => e.type));
+  assert.ok(types.has("prescription_printed") && types.has("case_sheet_printed"), "print entries in history");
+  const s = await accounts.get(`/api/billing-summary?from=${today}&to=${today}`);
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  assert.ok(s.body.bills >= 1 && s.body.billedPaise > 0);
+  assert.equal(s.body.receivedPaise, s.body.byMethod.reduce((a, m) => a + m.amount, 0), "method split adds up to received");
+  assert.equal(s.body.collectedPaise, s.body.receivedPaise - s.body.refundedPaise, "collected is net of refunds");
+  assert.ok(!s.body.byMethod.some((m) => m.method === "advance"));
+  assert.equal((await desk.get(`/api/billing-summary?from=${today}&to=${today}`)).status, 200);
+});
+
 test("finalized financial records cannot be altered at the database layer", async () => {
   const v = await owner.post(`/api/invoices/${invoiceId}/void`, { reason: "test" });
   assert.equal(v.status, 409, "invoice with payments cannot be voided");
@@ -253,6 +277,66 @@ test("public website appointment API is origin-restricted", async () => {
 test("audit log is append-only and records actions", async () => {
   const logs = await owner.get(`/api/audit-logs?q=payment_received`);
   assert.ok(logs.body.total >= 1);
+});
+
+test("GST: 18% inclusive bill, monthly GST report matches the bills, set-all is admin-only", async () => {
+  const before = await owner.get("/api/settings");
+  const clinic0 = before.body.settings.clinic, billing0 = before.body.settings.billing;
+  try {
+    assert.equal((await owner.put("/api/settings/clinic", { ...clinic0, gstin: "33ABCDE1234F1Z" })).status, 422, "bad GSTIN rejected");
+    assert.equal((await owner.put("/api/settings/clinic", { ...clinic0, gstin: "33ABCDE1234F1Z5" })).status, 200);
+    assert.equal((await owner.put("/api/settings/billing", { ...billing0, taxEnabled: true, taxInclusive: true, defaultGstBp: 1800 })).status, 200);
+    assert.equal((await owner.put("/api/settings/billing", { ...billing0, taxEnabled: true, defaultGstBp: 1700 })).status, 422, "only standard GST rates");
+    // Set-all GST endpoint: receptionist forbidden, odd rate rejected (not applied here so other tests keep their data).
+    assert.equal((await desk.put("/api/catalogue-gst", { taxBp: 1800 })).status, 403);
+    assert.equal((await owner.put("/api/catalogue-gst", { taxBp: 1700 })).status, 422);
+    const code = `GST${uniq.slice(-6)}`;
+    const cat = await owner.post("/api/catalogue", { code, name: `Whitening ${uniq}`, category: "Whitening", pricePaise: 118000, taxBp: 1800, active: true });
+    assert.equal(cat.status, 201, JSON.stringify(cat.body));
+    const inv = await desk.post("/api/invoices", {
+      patientId, doctorId: null, items: [
+        { catalogueId: cat.body.id, description: `Whitening ${uniq}`, category: "Whitening", tooth: "", qty: 1, unitPricePaise: 118000, taxBp: 0 },
+        { catalogueId: null, description: "Consultation (exempt)", category: "Other", tooth: "", qty: 1, unitPricePaise: 30000, taxBp: 0 },
+      ], discountPaise: 0, discountReason: "", notes: "", payment: { lines: [{ method: "upi", amountPaise: 148000 }], notes: "" },
+    }, { "Idempotency-Key": randomUUID() });
+    assert.equal(inv.status, 201, JSON.stringify(inv.body));
+    assert.equal(inv.body.totals.totalPaise, 148000, "inclusive: patient pays the listed fees");
+    assert.equal(inv.body.totals.taxPaise, 18000, "₹1,180 incl. 18% = ₹1,000 + ₹180");
+    const d = await desk.get(`/api/invoices/${inv.body.id}`);
+    assert.equal(d.body.invoice.seller_gstin, "33ABCDE1234F1Z5");
+    assert.equal(d.body.invoice.tax_inclusive, 1);
+
+    const month = today.slice(0, 7);
+    assert.equal((await desk.get(`/api/reports/gst?month=${month}`)).status, 403, "receptionist cannot open the GST report");
+    const rep = await accounts.get(`/api/reports/gst?month=${month}`);
+    assert.equal(rep.status, 200, JSON.stringify(rep.body));
+    const row = rep.body.rows.find((r) => r[0] === inv.body.invoiceNo);
+    assert.deepEqual(row.slice(2, 8), [1000, 300, "Exempt / nil, 18%", 90, 90, 1480], "bill register line");
+    const rates = rep.body.sections[0].rows;
+    const r18 = rates.find((r) => r[0] === "18%");
+    // CGST and SGST are halves of each bill's tax; an odd paisa goes to SGST, so they may differ by at most 1 paisa per bill.
+    assert.ok(r18 && r18[2] >= 1000 && r18[3] >= 90 && Math.round((r18[4] - r18[3]) * 100) >= 0 && Math.round((r18[4] - r18[3]) * 100) <= r18[1], "18% row: CGST ≈ SGST");
+    const issued = rep.body.rows.filter((r) => r[8] === "Issued");
+    const sum = (i) => Math.round(issued.reduce((a, r) => a + r[i] * 100, 0));
+    const rateSum = (i) => Math.round(rates.reduce((a, r) => a + r[i] * 100, 0));
+    assert.equal(rateSum(2), sum(2) + sum(3), "rate-wise taxable + exempt = register");
+    assert.equal(rateSum(3), sum(5), "CGST ties out");
+    assert.equal(rateSum(4), sum(6), "SGST ties out");
+    assert.equal(rateSum(7), sum(7), "values tie out to bill totals");
+    const docs = rep.body.sections[2].rows[0];
+    assert.equal(docs[3], rep.body.rows.length, "documents issued counts every bill");
+    for (const f of ["csv", "xlsx", "pdf"]) {
+      const x = await accounts.get(`/api/reports/gst?month=${month}&format=${f}`);
+      assert.equal(x.status, 200, f);
+      assert.ok(x.body.byteLength > 200, f);
+    }
+    const csv = Buffer.from((await accounts.get(`/api/reports/gst?month=${month}&format=csv`)).body).toString();
+    assert.match(csv, /GSTR-1 Table 12/);
+    assert.match(csv, new RegExp(inv.body.invoiceNo));
+  } finally {
+    await owner.put("/api/settings/clinic", clinic0);
+    await owner.put("/api/settings/billing", billing0);
+  }
 });
 
 test("monthly backup: encrypted, verified, downloadable and restore-tested", { timeout: 120000 }, async () => {

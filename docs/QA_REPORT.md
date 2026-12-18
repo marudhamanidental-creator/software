@@ -9,8 +9,8 @@ This report covers what was tested, what was found and fixed, and the risks that
 | Check | Result |
 |---|---|
 | TypeScript, Worker and frontend (`npm run typecheck`, strict mode) | Pass, 0 errors |
-| Unit tests (`npm test`): money in integer paise, invoice totals, tax rounding, discount allocation, amount in words, FDI tooth set, chart and case-sheet validation, role permissions, backup naming and retention, AES-GCM tamper detection, password hashing and strength, ZIP/CSV/XLSX/PDF writers, upload content sniffing | 21 / 21 pass |
-| API integration tests (`npm run test:api`) against a running local Worker | 16 / 16 pass |
+| Unit tests (`npm test`): money in integer paise, invoice totals, tax rounding, discount allocation, amount in words, FDI tooth set, chart and case-sheet validation, role permissions, backup naming and retention, AES-GCM tamper detection, password hashing and strength, ZIP/CSV/XLSX/PDF writers, upload content sniffing | 22 / 22 pass |
+| API integration tests (`npm run test:api`) against a running local Worker, including the simplified workflow (print history, billing summary) | 18 / 18 pass |
 | Dependency audit (`npm audit`, all dependencies) | 0 known vulnerabilities on 9 Dec 2026 |
 | Production build (`npm run build:web`) | Pass (JS 537 kB, 152 kB gzipped) |
 
@@ -49,6 +49,71 @@ Done in the built-in browser against the local build, signed in as the local adm
 | Dashboard greeting showed "Dr." instead of the doctor's name | Title prefix stripped before taking the first name |
 | Segmented controls wrapped awkwardly on 320 px phones | They now scroll horizontally on one line |
 | Offline decrypt script crashed if the output folder did not exist | Folder is created first |
+| After a rebuild, a browser that asked for an old script file got the app page (HTML) back with a one-year cache header, leaving a blank screen | Missing `/assets/*` files now return 404 with `no-store`; real assets are unchanged |
+| A5 bill cut off the OPD number and age/gender | Bill header rows rebalanced; checked on A4, A5 and 80 mm with no clipped fields |
+| Appointment API test could collide with data from an earlier run on the same day | Test date and slot now vary per run |
+| Bills could have been printed with a balance or advance; billing UI was complex | Billing screen always records the full amount in one payment method; balance line printed only for older part-paid bills |
+
+### Simplified workflow (December 2026) — checked in the browser
+
+- Menu order: Dashboard → New Patient → All Patients → Prescription → Case Sheet → Billing → Bills & Payments → Reports → Admin. Removed pages return "Page not found"; old `/invoices/…` and `/payments` links forward to Bills & Payments.
+- Case sheet: all 10 A4 pages measured on screen. Content ends above the footer on every page, and no filled field is clipped.
+- Prescription sheet, bill (A4 / A5 / 80 mm), Billing → save → bill print, Bills & Payments (both tabs), patient profile (Details / Bills & payments / History) and Reports load without errors.
+- GST bill (December 2026): with GST on and fees inclusive, a ₹8,000 treatment at 18% plus a ₹1,000 exempt treatment billed ₹9,000 total, taxable ₹7,779.66, CGST ₹610.17 + SGST ₹610.17. Unit tests cover inclusive GST, rounding and the CGST/SGST split. A4, A5 and 80 mm prints were measured: nothing clipped, nothing over the footer, the PAID stamp does not overlap the signature lines. An older bill made before GST was switched on still prints as "Bill / Receipt" without GST columns. Invalid GSTINs are rejected in Settings.
+- GST monthly report (December 2026): API test makes an 18% inclusive bill (₹1,180 + ₹300 exempt) and checks the report row (taxable ₹1,000, exempt ₹300, CGST ₹90, SGST ₹90, total ₹1,480), that rate-wise totals equal the bill register to the paisa for taxable, exempt, CGST, SGST and bill totals, that documents issued counts every bill, that CSV/Excel/PDF export, that a receptionist cannot open it, and that invalid GSTINs and non-standard GST rates are rejected. The Excel file has five sheets; the PDF was checked page by page. The report is a working for the auditor, not a filed return.
+- **Not verified on real printers.** Print sizes were checked in the browser preview only. Print one case sheet, one prescription and one A5 bill on the clinic's own printer (A4/A5 paper, margins "None", scale 100%) before going live.
+
+### Full test round (10 December 2026)
+
+**Screens and sizes.** An automated sweep opened all 26 screens at desktop (1440 px), tablet (768 px) and mobile (375 px), and checked each one for script errors, failed requests (any 4xx/5xx except the sign-in check), error panels, and anything wider than the screen. The screens: dashboard, new/all/edit patient, patient file, prescription, case sheet, billing, bills & payments, all 7 reports, price list, doctors, Print Centre, users, backups, storage, audit logs, settings, change password, user guide. Result: **0 problems at all three sizes**. Billing, bills, the price list and the guide were also checked by eye on mobile.
+
+**GST report.** Defect: it opened on the previous month, so on a system that only has this month's bills it showed ₹0.00 everywhere and looked broken. Fixed: all month reports now open on the current month, with **This month** / **Last month** buttons and a clear "no bills in this month" message. December figures were recomputed straight from the database and match the report exactly: 105 bills, total ₹10,54,540.00, taxable ₹6,46,813.58, exempt ₹2,91,300.00, GST ₹1,16,426.42.
+
+**Other defects fixed**
+| Defect | Fix |
+|---|---|
+| On mobile the Treatment Price List hid each treatment's GST rate | GST column shown on all screen sizes; 0% reads "0% (exempt)" |
+| The Billing treatment list did not say which treatments carry GST | Each option shows "GST 18%" or "Exempt" when GST is on |
+| Long bills ran off the bottom of the A4/A5 sheet | Rows are measured and continue on further pages; totals kept together on the last page |
+
+**Speed**
+- The dashboard's 14 database queries ran one after another; they now run at the same time. On the live database, where each query waits for a network round trip, this removes most of the dashboard's waiting time.
+- Every request read the session and the security settings one after the other; they are now read together.
+- First download cut from 462 KB to 322 KB (138 KB → 102 KB compressed). Other screens load on demand; the everyday ones (billing, bills, patients, prints, reports) are fetched in the background right after sign-in, so the first click on them is instant. If a new version is deployed while a tab is open, the tab reloads itself once instead of showing a blank screen.
+- Locally every API call answers in under 20 ms; screen changes complete in under 50 ms. The live system adds network time; this was not measured on the live system.
+
+**User guide.** New **Help → User Guide** page for every role: the daily routine; registering patients; prescriptions; case sheets; billing and GST; finding and reprinting bills; printing tips; reports and the monthly GST report for the auditor; owner setup; staff roles; backups; passwords; common problems. Each step links to its screen. The statements were checked against the screens.
+
+**Checks:** typecheck clean, unit tests 22/22, API tests 18/18 (two runs), `npm audit`: 0 known vulnerabilities.
+
+**Not covered:** real printers, the live system's speed over the internet, very old browsers, and screen readers. Not a security audit.
+
+### Typing, keyboard and installable app (16 December 2026)
+
+**Defect: the cursor jumped while typing in pop-ups.** In every pop-up window (add user, add doctor, add treatment, send test email…), each letter typed in the second or later box moved the cursor back to the first box. Cause: the pop-up's "focus the first box" step re-ran on every keystroke. Fixed: it runs once, when the pop-up opens.
+
+**Defect: Enter in the patient search was lost if pressed before the results appeared**, so the next letters went into the patient box. Fixed: Enter now looks the patient up and picks the best match.
+
+**Defect: phones zoomed in when tapping a box** (text smaller than 16px). Fixed: boxes use 16px on touch screens.
+
+**Keyboard flow added (all screens).** Enter moves to the next box; Enter in the last box presses the screen's main button (Save & print bill, Print prescription, Print case sheet, Register patient, Save settings, the pop-up's main button). Shift+Enter adds a new line. A failed save puts the cursor in the first wrong box. Billing has a type-to-search treatment box matching names, codes and first letters (rct, cons, scal, xray). Adding the same treatment again raises its quantity.
+
+**Installable app (PWA).** It has an app manifest, icons (Android maskable and iPhone) and a service worker. The service worker stores only the app's own files: checked to hold **0** patient or API responses. Other additions:
+- an "Install app on this device" menu item (Android, Chrome, Edge) and iPhone instructions;
+- an offline warning bar;
+- notch and safe-area spacing;
+- in the installed app, print pages open inside the app.
+
+**Tested:**
+- **Automated typing test:** letter-by-letter typing in every box of 21 screens at 375, 768 and 1440 px, plus 4 pop-ups. 0 cursor jumps, 0 lost letters, 0 console errors, nothing wider than the screen.
+- **Real key presses:**
+  - sign-in;
+  - Billing from patient to saved bill (INV-000115, local test data) using only Enter;
+  - Prescription, Case Sheet and New Patient Enter flows;
+  - Add-treatment pop-up.
+- **Automated checks:** typecheck clean, unit tests 22/22, API tests 18/18.
+
+**Not covered:** installing and printing on a real Android phone and a real iPhone, and real printers. Printing from an iPhone home-screen app depends on the iOS version.
 
 ## 3. Security controls in place
 

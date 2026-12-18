@@ -74,7 +74,9 @@ export function registerBilling(r: Router) {
     const patient = await first<{ id: string }>(c.env.DB, "SELECT id FROM patients WHERE id = ?", b.patientId);
     if (!patient) throw badRequest("Patient not found");
     if (b.doctorId && !(await first(c.env.DB, "SELECT 1 FROM doctors WHERE id = ?", b.doctorId))) throw badRequest("Doctor not found");
-    const billing = await getSetting<{ receptionistMaxDiscountPct: number; taxEnabled: boolean }>(c.env, "billing");
+    const billing = await getSetting<{ receptionistMaxDiscountPct: number; taxEnabled: boolean; taxInclusive?: boolean; sacCode?: string }>(c.env, "billing");
+    const clinic = await getSetting<{ gstin?: string }>(c.env, "clinic");
+    const taxInclusive = billing.taxInclusive !== false;
 
     // Tax rates always come from the catalogue for catalogue items (clients cannot lower them).
     const catIds = b.items.map((i) => i.catalogueId).filter(Boolean) as string[];
@@ -86,7 +88,7 @@ export function registerBilling(r: Router) {
     }
     const items = b.items.map((i) => ({ ...i, taxBp: i.catalogueId ? cat.get(i.catalogueId)!.tax_bp : i.taxBp, category: i.catalogueId ? cat.get(i.catalogueId)!.category : i.category || "Other" }));
     let totals;
-    try { totals = computeInvoice(items.map((i) => ({ qty: i.qty, unitPricePaise: i.unitPricePaise, taxBp: i.taxBp })), b.discountPaise, !!billing.taxEnabled); }
+    try { totals = computeInvoice(items.map((i) => ({ qty: i.qty, unitPricePaise: i.unitPricePaise, taxBp: i.taxBp })), b.discountPaise, !!billing.taxEnabled, taxInclusive); }
     catch (e) { throw badRequest((e as Error).message); }
 
     let discountApprover: string | null = null;
@@ -101,9 +103,10 @@ export function registerBilling(r: Router) {
     const db = c.env.DB;
     const stmts: D1PreparedStatement[] = [
       bumpCounter(db, "invoice"),
-      db.prepare(`INSERT INTO invoices(id, invoice_no, patient_id, doctor_id, visit_id, invoice_date, subtotal_paise, discount_paise, discount_reason, discount_approved_by, tax_paise, total_paise, notes, created_by, created_at)
-        VALUES (?, ${counterExpr("invoice")}, ?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING invoice_no`)
-        .bind(id, b.patientId, b.doctorId, b.visitId ?? null, istToday(), totals.subtotalPaise, totals.discountPaise, b.discountReason, discountApprover, totals.taxPaise, totals.totalPaise, b.notes, c.user.id, nowIso()),
+      db.prepare(`INSERT INTO invoices(id, invoice_no, patient_id, doctor_id, visit_id, invoice_date, subtotal_paise, discount_paise, discount_reason, discount_approved_by, tax_paise, total_paise, notes, created_by, created_at, tax_inclusive, seller_gstin, sac_code)
+        VALUES (?, ${counterExpr("invoice")}, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING invoice_no`)
+        .bind(id, b.patientId, b.doctorId, b.visitId ?? null, istToday(), totals.subtotalPaise, totals.discountPaise, b.discountReason, discountApprover, totals.taxPaise, totals.totalPaise, b.notes, c.user.id, nowIso(),
+          billing.taxEnabled && taxInclusive ? 1 : 0, billing.taxEnabled ? (clinic.gstin ?? "").trim().toUpperCase() : "", billing.taxEnabled ? (billing.sacCode ?? "999312") : ""),
       ...items.map((it, idx) => db.prepare("INSERT INTO invoice_items(id, invoice_id, catalogue_id, category, description, tooth, qty, unit_price_paise, line_total_paise, tax_bp, tax_paise, discount_share_paise, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(newId("ii"), id, it.catalogueId, it.category, it.description, it.tooth, it.qty, it.unitPricePaise, totals.lines[idx].lineTotalPaise, it.taxBp, totals.lines[idx].taxPaise, totals.lines[idx].discountSharePaise, idx)),
       auditStmt(c, "invoice_created", "invoice", id, undefined, { patientId: b.patientId, totals: { ...totals, lines: undefined }, discountApprover, priceChanges }),
@@ -198,6 +201,19 @@ export function registerBilling(r: Router) {
       (SELECT group_concat(method || ':' || amount_paise) FROM payment_lines WHERE payment_id = p.id) AS lines
       FROM payments p JOIN patients pt ON pt.id = p.patient_id LEFT JOIN invoices i ON i.id = p.invoice_id LEFT JOIN users u ON u.id = p.received_by ${w} ORDER BY p.received_at DESC LIMIT ? OFFSET ?`, ...binds, limit, offset);
     return json({ payments: rows.map((p) => ({ ...p, lines: String(p.lines || "").split(",").filter(Boolean).map((s: string) => { const [method, amt] = s.split(":"); return { method, amountPaise: Number(amt) }; }) })) });
+  });
+
+  /** Totals for the Bills & Payments page: bills raised and money collected (by method) in a date range. */
+  r.get("/api/billing-summary", "billing.view", async (c) => {
+    const from = qp(c.url, "from"), to = qp(c.url, "to");
+    if (!DATE_RE.test(from) || !DATE_RE.test(to)) throw badRequest("from and to dates are required");
+    const [bills, methods, refunds] = await Promise.all([
+      first<{ n: number; total: number }>(c.env.DB, "SELECT COUNT(*) n, COALESCE(SUM(total_paise), 0) total FROM invoices WHERE status = 'final' AND invoice_date BETWEEN ? AND ?", from, to),
+      all<{ method: string; amount: number }>(c.env.DB, `SELECT l.method, SUM(l.amount_paise) amount FROM payment_lines l JOIN payments p ON p.id = l.payment_id WHERE l.method <> 'advance' AND ${istDate("p.received_at")} BETWEEN ? AND ? GROUP BY l.method ORDER BY amount DESC`, from, to),
+      first<{ total: number }>(c.env.DB, `SELECT COALESCE(SUM(amount_paise), 0) total FROM refunds WHERE ${istDate("refunded_at")} BETWEEN ? AND ?`, from, to),
+    ]);
+    const received = methods.reduce((a, m) => a + m.amount, 0);
+    return json({ bills: bills?.n ?? 0, billedPaise: bills?.total ?? 0, receivedPaise: received, refundedPaise: refunds?.total ?? 0, collectedPaise: received - (refunds?.total ?? 0), byMethod: methods });
   });
 
   /** Receipt view: payment, lines, invoice and the balance as it stood right after this payment. */

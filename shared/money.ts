@@ -59,6 +59,8 @@ export interface LineInput {
 export interface LineResult {
   lineTotalPaise: Paise;
   discountSharePaise: Paise;
+  /** Value the tax is charged on (after discount; excluding the tax itself). */
+  taxablePaise: Paise;
   taxPaise: Paise;
 }
 
@@ -70,11 +72,27 @@ export interface InvoiceTotals {
   totalPaise: Paise;
 }
 
+/** Tax contained in a tax-inclusive amount: gross - gross * 10000 / (10000 + bp), taxable part rounded half-up. */
+export function taxInGross(gross: Paise, bp: number): Paise {
+  assertPaise(gross);
+  if (!Number.isInteger(bp) || bp < 0) throw new Error("rate must be non-negative basis points");
+  if (bp === 0 || gross === 0) return 0;
+  const d = 10000 + bp;
+  const taxable = Math.floor((gross * 10000 * 2 + d) / (2 * d));
+  return gross - taxable;
+}
+
+/** Split GST into CGST + SGST (intra-state supply). Any odd paisa goes to SGST so the halves always add up. */
+export function splitGst(taxPaise: Paise): { cgst: Paise; sgst: Paise } {
+  const cgst = Math.floor(taxPaise / 2);
+  return { cgst, sgst: taxPaise - cgst };
+}
+
 /**
  * Compute an invoice. The discount is spread across lines in proportion to line value
  * (largest-remainder so shares add up exactly), and tax applies to each line after its discount share.
  */
-export function computeInvoice(lines: LineInput[], discountPaise: Paise, taxEnabled: boolean): InvoiceTotals {
+export function computeInvoice(lines: LineInput[], discountPaise: Paise, taxEnabled: boolean, taxInclusive = false): InvoiceTotals {
   if (lines.length === 0) throw new Error("At least one billing item is required");
   assertPaise(discountPaise, "discount");
   if (discountPaise < 0) throw new Error("Discount cannot be negative");
@@ -98,12 +116,14 @@ export function computeInvoice(lines: LineInput[], discountPaise: Paise, taxEnab
   }
 
   const results: LineResult[] = totals.map((t, i) => {
-    const taxable = t - shares[i];
-    const tax = taxEnabled ? applyBp(taxable, lines[i].taxBp ?? 0) : 0;
-    return { lineTotalPaise: t, discountSharePaise: shares[i], taxPaise: tax };
+    const net = t - shares[i];
+    const bp = taxEnabled ? lines[i].taxBp ?? 0 : 0;
+    // Inclusive: the price already contains GST, so the tax is carved out of it. Exclusive: GST is added on top.
+    const tax = taxInclusive ? taxInGross(net, bp) : applyBp(net, bp);
+    return { lineTotalPaise: t, discountSharePaise: shares[i], taxablePaise: taxInclusive ? net - tax : net, taxPaise: tax };
   });
   const tax = results.reduce((a, r) => a + r.taxPaise, 0);
-  return { lines: results, subtotalPaise: subtotal, discountPaise, taxPaise: tax, totalPaise: subtotal - discountPaise + tax };
+  return { lines: results, subtotalPaise: subtotal, discountPaise, taxPaise: tax, totalPaise: subtotal - discountPaise + (taxInclusive ? 0 : tax) };
 }
 
 export interface BalanceInput {

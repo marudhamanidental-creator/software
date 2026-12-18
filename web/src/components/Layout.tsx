@@ -1,81 +1,50 @@
-import {
-  Activity, Archive, BookOpen, Briefcase, CalendarDays, ChartColumn, ClipboardList, Clock, Cloud, CreditCard, Database, FileText, FolderOpen, HardDrive, HeartPulse,
-  History, Image, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu, Microscope, PanelLeft, Pill, Printer, Receipt, ReceiptText, RefreshCw, RotateCcw, Search, Send,
-  Settings, Shield, Smile, Stethoscope, Tag, TriangleAlert, UserCog, UserPlus, Users, Wallet, Coins, FileSpreadsheet, ScrollText, CircleDollarSign,
-} from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BookOpen, Smartphone, WifiOff, ChartColumn, ClipboardList, Cloud, HardDrive, KeyRound, LayoutDashboard, LogOut, Menu, PanelLeft, Pill, Printer, Receipt, ReceiptText, Search, Settings, Shield, Stethoscope, Tag, TriangleAlert, UserPlus, Users } from "lucide-react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Loading, Modal } from "./ui";
+import { useInstall, useOnline } from "../lib/pwa";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ROLE_LABELS, type Permission } from "../../../shared/domain";
 import { useAuth } from "../lib/app";
 import { useApi, useMediaQuery } from "../lib/hooks";
 import { initials } from "../lib/format";
 
-interface NavItem { to: string; label: string; icon: ReactNode; perm: Permission; end?: boolean }
+interface NavItem { to: string; label: string; icon: ReactNode; perm?: Permission; end?: boolean }
 export const NAV: { title: string; items: NavItem[] }[] = [
   { title: "Workspace", items: [
     { to: "/", label: "Dashboard", icon: <LayoutDashboard />, perm: "dashboard.view", end: true },
-    { to: "/appointments", label: "Appointments", icon: <CalendarDays />, perm: "appointments.view" },
-    { to: "/schedule", label: "Daily Schedule", icon: <Clock />, perm: "appointments.view" },
   ] },
-  { title: "Patient Management", items: [
-    { to: "/patients/new", label: "Register Patient", icon: <UserPlus />, perm: "patients.write" },
+  { title: "Patients", items: [
+    { to: "/patients/new", label: "New Patient", icon: <UserPlus />, perm: "patients.write" },
     { to: "/patients", label: "All Patients", icon: <Users />, perm: "patients.view", end: true },
-    { to: "/case-files", label: "Patient Case Files", icon: <FolderOpen />, perm: "patients.view" },
-    { to: "/patient-search", label: "Patient Search", icon: <Search />, perm: "patients.view" },
   ] },
-  { title: "Clinical Management", items: [
-    { to: "/case-sheets", label: "Dental Case Sheets", icon: <ClipboardList />, perm: "clinical.view" },
-    { to: "/medical-history", label: "Medical History", icon: <HeartPulse />, perm: "clinical.view" },
-    { to: "/dental-history", label: "Dental History", icon: <History />, perm: "clinical.view" },
-    { to: "/dental-charts", label: "Interactive Dental Chart", icon: <Smile />, perm: "clinical.view" },
-    { to: "/consultations", label: "Doctor Consultations", icon: <Stethoscope />, perm: "clinical.view" },
-    { to: "/diagnosis", label: "Diagnosis", icon: <Microscope />, perm: "clinical.view" },
-    { to: "/treatment-plans", label: "Treatment Plans", icon: <ListChecks />, perm: "clinical.view" },
-    { to: "/treatment-history", label: "Treatment History", icon: <Activity />, perm: "clinical.view" },
-    { to: "/prescriptions", label: "Prescriptions", icon: <Pill />, perm: "clinical.view" },
-    { to: "/referrals", label: "Referrals", icon: <Send />, perm: "clinical.view" },
-    { to: "/attachments", label: "X-rays & Attachments", icon: <Image />, perm: "clinical.view" },
+  { title: "Doctor", items: [
+    { to: "/prescriptions", label: "Prescription", icon: <Pill />, perm: "patients.view" },
+    { to: "/case-sheet", label: "Case Sheet", icon: <ClipboardList />, perm: "patients.view" },
   ] },
-  { title: "Financial Management", items: [
+  { title: "Billing", items: [
     { to: "/billing", label: "Billing", icon: <Receipt />, perm: "billing.write" },
-    { to: "/invoices", label: "Invoices", icon: <ReceiptText />, perm: "billing.view" },
-    { to: "/payments", label: "Payments", icon: <CreditCard />, perm: "billing.view" },
-    { to: "/outstanding", label: "Outstanding Dues", icon: <TriangleAlert />, perm: "billing.view" },
-    { to: "/refunds", label: "Refunds & Credit Notes", icon: <RotateCcw />, perm: "billing.view" },
-    { to: "/expenses", label: "Expenses", icon: <Wallet />, perm: "expenses.view" },
-  ] },
-  { title: "Operations", items: [
-    { to: "/doctors", label: "Doctors", icon: <Stethoscope />, perm: "dashboard.view" },
-    { to: "/staff", label: "Staff", icon: <Briefcase />, perm: "staff.view" },
-    { to: "/catalogue", label: "Treatment Catalogue", icon: <Tag />, perm: "dashboard.view" },
-    { to: "/print-centre", label: "Print Centre", icon: <Printer />, perm: "print.use" },
+    { to: "/bills", label: "Bills & Payments", icon: <ReceiptText />, perm: "billing.view" },
   ] },
   { title: "Reports", items: [
-    { to: "/reports/daily-collections", label: "Daily Collections", icon: <Coins />, perm: "reports.daily" },
-    { to: "/reports/monthly-collections", label: "Monthly Collections", icon: <ChartColumn />, perm: "reports.view" },
-    { to: "/reports/doctor-wise", label: "Doctor-wise Reports", icon: <UserCog />, perm: "reports.view" },
-    { to: "/reports/treatment-wise", label: "Treatment-wise Reports", icon: <FileSpreadsheet />, perm: "reports.view" },
-    { to: "/reports/outstanding", label: "Outstanding Payments", icon: <ScrollText />, perm: "reports.view" },
-    { to: "/reports/financial", label: "Financial Reports", icon: <CircleDollarSign />, perm: "reports.view" },
+    { to: "/reports", label: "Reports", icon: <ChartColumn />, perm: "reports.daily" },
   ] },
-  { title: "System", items: [
+  { title: "Admin", items: [
+    { to: "/catalogue", label: "Treatment Price List", icon: <Tag />, perm: "settings.manage" },
+    { to: "/doctors", label: "Doctors", icon: <Stethoscope />, perm: "settings.manage" },
+    { to: "/print-centre", label: "Print Centre", icon: <Printer />, perm: "print.use" },
+    { to: "/users", label: "Users", icon: <KeyRound />, perm: "users.manage" },
     { to: "/backups", label: "Cloud Backup", icon: <Cloud />, perm: "backup.manage" },
-    { to: "/sync", label: "Synchronization Status", icon: <RefreshCw />, perm: "storage.view" },
-    { to: "/storage", label: "Storage Management", icon: <HardDrive />, perm: "storage.view" },
+    { to: "/storage", label: "Storage", icon: <HardDrive />, perm: "storage.view" },
     { to: "/audit", label: "Audit Logs", icon: <Shield />, perm: "audit.view" },
-    { to: "/users", label: "User Management", icon: <KeyRound />, perm: "users.manage" },
     { to: "/settings", label: "Settings", icon: <Settings />, perm: "settings.manage" },
   ] },
+  { title: "Help", items: [
+    { to: "/guide", label: "User Guide", icon: <BookOpen /> },
+  ] },
 ];
-void Database; void Archive; void BookOpen; void FileText;
 
 function BrandMark() {
-  return (
-    <svg viewBox="0 0 40 40" className="brand-mark" aria-hidden>
-      <circle cx="20" cy="20" r="19" fill="#F7F5F0" />
-      <path d="M13.5 13.2c2.2-1.6 4.4-1 6.5 0 2.1-1 4.3-1.6 6.5 0 2.3 1.8 2 5.4.9 8.3-.7 1.9-1.1 4.4-1.6 6.7-.3 1.4-1.9 1.5-2.3.1l-1.6-5.1c-.4-1.3-2.3-1.3-2.7 0l-1.6 5.1c-.4 1.4-2 1.3-2.3-.1-.5-2.3-.9-4.8-1.6-6.7-1.1-2.9-1.4-6.5.8-8.3Z" fill="none" stroke="#183448" strokeWidth="1.6" strokeLinejoin="round" />
-    </svg>
-  );
+  return <span className="brand-mark" aria-hidden><img src="/brand/emblem.png" alt="" /></span>;
 }
 
 export function Layout() {
@@ -85,6 +54,9 @@ export function Layout() {
   const [collapsed, setCollapsed] = useState<boolean>(() => { try { return localStorage.getItem("nav-collapsed") === "1"; } catch { return false; } });
   const [drawer, setDrawer] = useState(false);
   const [menu, setMenu] = useState(false);
+  const inst = useInstall();
+  const online = useOnline();
+  const [iosHelp, setIosHelp] = useState(false);
   const [search, setSearch] = useState("");
   const nav = useNavigate();
   const loc = useLocation();
@@ -113,7 +85,7 @@ export function Layout() {
         </div>
         <nav className="nav">
           {NAV.map((s) => {
-            const items = s.items.filter((i) => can(i.perm));
+            const items = s.items.filter((i) => !i.perm || can(i.perm));
             if (!items.length) return null;
             return (
               <div className="nav-section" key={s.title}>
@@ -135,7 +107,7 @@ export function Layout() {
           {can("patients.view") ? (
             <form className="topbar-search" role="search" onSubmit={(e) => { e.preventDefault(); if (search.trim()) nav(`/patient-search?q=${encodeURIComponent(search.trim())}`); setSearch(""); }}>
               <Search />
-              <input aria-label="Search patients" placeholder={mobile ? "Search patients" : "Search patient by name, ID or mobile…"} value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input aria-label="Search patients" type="search" enterKeyHint="search" data-enter-hint-fixed autoComplete="off" placeholder={mobile ? "Search patients" : "Search patient by name, ID or mobile…"} value={search} onChange={(e) => setSearch(e.target.value)} />
             </form>
           ) : <div className="topbar-spacer" />}
           <div className="dropdown" ref={menuRef}>
@@ -146,14 +118,24 @@ export function Layout() {
             {menu && (
               <div className="menu" role="menu">
                 <div className="small muted" style={{ padding: "6px 10px" }}>Signed in as <b>{me?.username}</b></div>
+                {inst.kind && <button role="menuitem" onClick={() => { setMenu(false); if (inst.kind === "native") inst.install(); else setIosHelp(true); }}><Smartphone />Install app on this device</button>}
                 <button role="menuitem" onClick={() => nav("/change-password")}><KeyRound />Change password</button>
                 <button role="menuitem" onClick={() => logout()}><LogOut />Sign out</button>
               </div>
             )}
           </div>
         </header>
-        <main className="content" id="main"><Outlet /></main>
+        {!online && <div className="offline-bar" role="status"><WifiOff />No internet connection. You can look at this screen, but nothing can be saved or printed until the connection is back.</div>}
+        <main className="content" id="main"><Suspense fallback={<Loading />}><Outlet /></Suspense></main>
       </div>
+      <Modal open={iosHelp} onClose={() => setIosHelp(false)} title="Install on iPhone / iPad">
+        <ol className="guide-steps">
+          <li>Open this site in <b>Safari</b>.</li>
+          <li>Tap the <b>Share</b> button (square with an arrow).</li>
+          <li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+          <li>Open <b>Marudhamani</b> from the home screen. It opens full screen like an app.</li>
+        </ol>
+      </Modal>
     </div>
   );
 }

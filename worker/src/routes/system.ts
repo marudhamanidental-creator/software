@@ -1,11 +1,14 @@
 import { z } from "zod";
 import { BACKUP_FILES } from "../../../shared/domain";
-import { applyRetention, createDownloadToken, runBackup, testRestore, type BackupSettings } from "../backup";
+import { applyRetention, createDownloadToken, dumpDatabase, runBackup, testRestore, type BackupSettings } from "../backup";
 import type { Env } from "../env";
-import { decryptBackup, sha256Hex } from "../lib/crypto";
+import { decryptBackup, encryptBackup, sha256Hex } from "../lib/crypto";
 import { all, audit, auditStmt, first, getSetting, istToday, nowIso } from "../lib/db";
-import { deliverOutbox } from "../lib/email";
-import { badRequest, conflict, fileResponse, forbidden, HttpError, json, notFound, qp, readJson, type Router } from "../lib/http";
+import { deliverOutbox, emailLayout, sendNow } from "../lib/email";
+import { badRequest, conflict, fileResponse, forbidden, HttpError, json, needBucket, notFound, qp, readJson, type Router } from "../lib/http";
+
+/** Associated data for "Download backup to this computer" files (scripts/decrypt-backup.mjs uses the same value). */
+export const LOCAL_BACKUP_AAD = "marudhamani-local-backup/1";
 
 export interface StorageStatus {
   dbBytes: number; docsBytes: number; backupBytes: number; totalBytes: number; budgetBytes: number;
@@ -56,16 +59,40 @@ export function registerSystem(r: Router) {
       do { const l = await bucket.list({ cursor, limit: 1000 }); for (const o of l.objects) { bytes += o.size; count++; } cursor = l.truncated ? l.cursor : undefined; } while (cursor);
       return { bytes, count };
     };
-    const [files, backups] = await Promise.all([scan(c.env.FILES), scan(c.env.BACKUPS)]);
+    const empty = { bytes: 0, count: 0 };
+    const [files, backups] = await Promise.all([c.env.FILES ? scan(c.env.FILES) : empty, c.env.BACKUPS ? scan(c.env.BACKUPS) : empty]);
     await audit(c, "storage_recalculated", "storage", null, undefined, { files, backups });
     return json({ files, backups });
   });
 
   // ─────────── Backups ───────────
   r.get("/api/backups", "backup.manage", async (c) => {
-    const rows = await all<any>(c.env.DB, "SELECT id, period, trigger_kind, status, prefix, started_at, completed_at, db_bytes, docs_bytes, total_bytes, verified, error, email_status, restore_tested_at, restore_result, deleted_at, deleted_reason FROM backups ORDER BY started_at DESC LIMIT 100");
-    const settings = await getSetting<BackupSettings>(c.env, "backup");
-    return json({ backups: rows.map((b) => ({ ...b, restore_result: b.restore_result ? JSON.parse(b.restore_result) : null })), settings });
+    const [rows, settings] = await Promise.all([
+      all<any>(c.env.DB, `SELECT b.id, b.period, b.trigger_kind, b.status, b.prefix, b.started_at, b.completed_at, b.db_bytes, b.docs_bytes, b.total_bytes, b.verified, b.error, b.email_status, b.restore_tested_at, b.restore_result, b.deleted_at, b.deleted_reason,
+        e.id AS email_id, e.status AS email_outbox_status, e.last_error AS email_error, e.attempts AS email_attempts, e.next_attempt_at AS email_next_at
+        FROM backups b LEFT JOIN email_outbox e ON e.id = (SELECT id FROM email_outbox WHERE ref_id = b.id AND kind LIKE 'backup_%' ORDER BY created_at DESC LIMIT 1)
+        ORDER BY b.started_at DESC LIMIT 100`),
+      getSetting<BackupSettings>(c.env, "backup"),
+    ]);
+    return json({
+      backups: rows.map((b) => ({ ...b, restore_result: b.restore_result ? JSON.parse(b.restore_result) : null })),
+      settings,
+      email: { providerConfigured: !!c.env.RESEND_API_KEY, from: c.env.EMAIL_FROM, environment: c.env.APP_ENV },
+      cloudStorage: !!c.env.BACKUPS,
+    });
+  });
+
+  /**
+   * "Download backup to this computer": the whole database as one SQL file, encrypted with
+   * BACKUP_ENCRYPTION_KEY (AES-256-GCM). Works without cloud storage. Decrypt offline with
+   * scripts/decrypt-backup.mjs. Nothing is stored on the server.
+   */
+  r.get("/api/backups/download-now", "backup.manage", async (c) => {
+    const dump = await dumpDatabase(c.env.DB);
+    const body = await encryptBackup(new TextEncoder().encode(dump.sql), c.env.BACKUP_ENCRYPTION_KEY, LOCAL_BACKUP_AAD);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "_");
+    await audit(c, "data_export", "backup", null, undefined, { kind: "local_download", bytes: body.length, tables: dump.counts });
+    return fileResponse(body, "application/octet-stream", `marudhamani_backup_${stamp}.sql.enc`);
   });
 
   r.get("/api/backups/:id", "backup.manage", async (c) => {
@@ -75,6 +102,7 @@ export function registerSystem(r: Router) {
   });
 
   r.post("/api/backups/run", "backup.manage", async (c) => {
+    needBucket(c.env.BACKUPS, "backups");
     const res = await runBackup(c.env, { trigger: "manual", userId: c.user.id });
     if (res.status === "already_running") throw conflict("A backup is already running. Wait for it to finish.");
     if (res.status !== "success") return json({ ok: false, id: res.id, status: res.status, error: res.error }, 500);
@@ -112,7 +140,7 @@ export function registerSystem(r: Router) {
     const files: { path: string; key: string; bytes: number; encBytes: number }[] = [];
     let cursor: string | undefined;
     do {
-      const l = await c.env.BACKUPS.list({ prefix: b.prefix, cursor, limit: 500 });
+      const l = await needBucket(c.env.BACKUPS, "backups").list({ prefix: b.prefix, cursor, limit: 500 });
       for (const o of l.objects) files.push({ path: o.key.slice(b.prefix.length).replace(/\.enc$/, ""), key: o.key, bytes: o.size, encBytes: o.size });
       cursor = l.truncated ? l.cursor : undefined;
     } while (cursor);
@@ -128,7 +156,7 @@ export function registerSystem(r: Router) {
     const encrypted = qp(c.url, "encrypted") === "1";
     const isManifest = path === BACKUP_FILES.manifest;
     const key = `${b.prefix}${path}${isManifest ? "" : ".enc"}`;
-    const obj = await c.env.BACKUPS.get(key);
+    const obj = await needBucket(c.env.BACKUPS, "backups").get(key);
     if (!obj) throw notFound("Backup file");
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE backup_download_tokens SET used_count = used_count + 1 WHERE token_hash = ?").bind(await sha256Hex(qp(c.url, "token"))),
@@ -155,8 +183,9 @@ export function registerSystem(r: Router) {
     if (row.status !== "failed") throw forbidden("Only failed backup attempts can be discarded");
     let cursor: string | undefined, freed = 0;
     do {
-      const l = await c.env.BACKUPS.list({ prefix: row.prefix, cursor, limit: 500 });
-      if (l.objects.length) await c.env.BACKUPS.delete(l.objects.map((o) => o.key));
+      const bk = needBucket(c.env.BACKUPS, "backups");
+      const l = await bk.list({ prefix: row.prefix, cursor, limit: 500 });
+      if (l.objects.length) await bk.delete(l.objects.map((o) => o.key));
       freed += l.objects.reduce((a, o) => a + o.size, 0);
       cursor = l.truncated ? l.cursor : undefined;
     } while (cursor);
@@ -177,6 +206,17 @@ export function registerSystem(r: Router) {
     const pendingWeb = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM appointments WHERE source='website' AND status='pending'");
     const lastBackup = await first(c.env.DB, "SELECT id, period, status, completed_at, email_status, verified FROM backups ORDER BY started_at DESC LIMIT 1");
     return json({ outbox, recentEmails, events, lastCron, lastWebsite, pendingWebRequests: pendingWeb?.n ?? 0, lastBackup, emailProviderConfigured: !!c.env.RESEND_API_KEY, environment: c.env.APP_ENV });
+  });
+
+  /** Sends one test email straight away and reports the provider's answer, so email setup can be checked from the app. */
+  r.post("/api/email-test", "backup.manage", async (c) => {
+    const { to } = await readJson(c.req, z.object({ to: z.string().trim().email() }));
+    const clinic = await getSetting<{ name?: string }>(c.env, "clinic");
+    if (!c.env.RESEND_API_KEY && c.env.APP_ENV !== "production") return json({ ok: false, error: "Development: no email provider configured, nothing was sent" });
+    const subject = "Test email from the clinic app";
+    const err = await sendNow(c.env, to, subject, emailLayout(subject, "<p>Email delivery is working. Backup and alert emails will arrive at this address.</p>", clinic.name || "Dental Clinic"), "Email delivery is working.");
+    await audit(c, "email_test", "email", null, undefined, { to, ok: !err });
+    return json({ ok: !err, error: err ?? undefined });
   });
 
   r.post("/api/email-outbox/:id/retry", "backup.manage", async (c) => {

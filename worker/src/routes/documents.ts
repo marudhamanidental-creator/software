@@ -117,7 +117,7 @@ export function registerDocuments(r: Router) {
     const refunds = await all<any>(c.env.DB, "SELECT refund_no, amount_paise FROM refunds WHERE invoice_id = ?", inv.id);
     const doc = new PdfDoc("A4", header(cl));
     doc.footer = `${inv.invoice_no}${inv.status === "void" ? " - VOID" : ""}`;
-    doc.title(inv.status === "void" ? "TAX INVOICE (VOID)" : cl.gstin ? "Tax Invoice" : "Invoice", 15);
+    doc.title(inv.status === "void" ? "BILL / RECEIPT (CANCELLED)" : "Bill / Receipt", 15);
     doc.kv([["Invoice no.", inv.invoice_no], ["Date", fmtDate(inv.invoice_date)], ["Patient", p.name], ["Patient ID", p.patient_no], ["Mobile", p.mobile], ["Doctor", inv.doctor_name || "-"]], 3);
     doc.table(["#", "Treatment", "Tooth", "Qty", "Rate", "Amount"], items.map((it, i) => [String(i + 1), it.description, it.tooth, String(it.qty), formatINR(it.unit_price_paise), formatINR(it.line_total_paise)]), [0.4, 3.2, 0.8, 0.5, 1.2, 1.2], { align: ["l", "l", "l", "r", "r", "r"] });
     const paid = pays.reduce((a, x) => a + x.amount_paise, 0) - refunds.reduce((a, x) => a + x.amount_paise, 0);

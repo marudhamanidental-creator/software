@@ -1,47 +1,111 @@
 {
-  // Marudhamani Dental Clinic Management System
-  // One Worker serves the REST API (/api/*) and the React app (static assets, SPA fallback).
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "marudhamani-cms-dev",
-  "main": "worker/src/index.ts",
-  "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "assets": {
-    "directory": "./dist/client",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
-  },
-  "observability": { "enabled": true },
-  // Hourly: email retries, storage checks, reminders, cleanup, and the monthly backup when it is due
-  // (day/hour of the backup are configurable in Settings → Backup, default 1st of month 02:00 UTC).
-  "triggers": { "crons": ["0 * * * *"] },
-  "vars": { "APP_ENV": "development", "APP_ORIGIN": "http://localhost:8787", "EMAIL_FROM": "Marudhamani Dental <no-reply@example.com>", "WEBSITE_ORIGINS": "http://localhost:3000" },
-  "d1_databases": [
-    { "binding": "DB", "database_name": "marudhamani-cms-dev", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" },
-    { "binding": "RESTORE_DB", "database_name": "marudhamani-cms-restore-dev", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "migrations" }
-  ],
-  "r2_buckets": [
-    { "binding": "FILES", "bucket_name": "marudhamani-files-dev" },
-    { "binding": "BACKUPS", "bucket_name": "marudhamani-backups-dev" }
-  ],
-  "env": {
-    "production": {
-      "name": "marudhamani-cms",
-      "vars": { "APP_ENV": "production", "APP_ORIGIN": "https://cms.drmarudhamanidental.com", "EMAIL_FROM": "Marudhamani Dental <no-reply@drmarudhamanidental.com>", "WEBSITE_ORIGINS": "https://marudhamanidental.nexverrtech.com,https://www.drmarudhamanidental.com" },
-      "triggers": { "crons": ["0 * * * *"] },
-      // Replace the IDs after `wrangler d1 create marudhamani-cms` / `marudhamani-cms-restore`.
-      "d1_databases": [
-        { "binding": "DB", "database_name": "marudhamani-cms", "database_id": "REPLACE_WITH_PROD_D1_ID", "migrations_dir": "migrations" },
-        { "binding": "RESTORE_DB", "database_name": "marudhamani-cms-restore", "database_id": "REPLACE_WITH_RESTORE_D1_ID", "migrations_dir": "migrations" }
-      ],
-      "r2_buckets": [
-        { "binding": "FILES", "bucket_name": "marudhamani-files" },
-        { "binding": "BACKUPS", "bucket_name": "marudhamani-backups" }
-      ],
-      "routes": [{ "pattern": "cms.drmarudhamanidental.com", "custom_domain": true }]
-    }
-  }
-  // Secrets (never commit): wrangler secret put <NAME> [--env production]
-  //   PASSWORD_PEPPER, BACKUP_ENCRYPTION_KEY (base64, 32 bytes), RESEND_API_KEY, WEBSITE_API_KEY
+	// Marudhamani Dental Clinic Management System
+	// One Worker serves the REST API (/api/*) and the React app (static assets, SPA fallback).
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "marudhamani-cms-dev",
+	"main": "worker/src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"assets": {
+		"directory": "./dist/client",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*",
+			"/assets/*"
+		]
+	},
+	"observability": {
+		"enabled": true
+	},
+	// Hourly: email retries, storage checks, reminders, cleanup, and the monthly backup when it is due
+	// (day/hour of the backup are configurable in Settings → Backup, default 1st of month 02:00 UTC).
+	"triggers": {
+		"crons": [
+			"0 * * * *"
+		]
+	},
+	"vars": {
+		"APP_ENV": "development",
+		"APP_ORIGIN": "http://localhost:8787",
+		"EMAIL_FROM": "Marudhamani Dental <no-reply@example.com>",
+		"WEBSITE_ORIGINS": "http://localhost:3000"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "marudhamani-cms-dev",
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations"
+		},
+		{
+			"binding": "RESTORE_DB",
+			"database_name": "marudhamani-cms-restore-dev",
+			"database_id": "00000000-0000-0000-0000-000000000001",
+			"migrations_dir": "migrations"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "FILES",
+			"bucket_name": "marudhamani-files-dev"
+		},
+		{
+			"binding": "BACKUPS",
+			"bucket_name": "marudhamani-backups-dev"
+		}
+	],
+	"env": {
+		"production": {
+			"name": "marudhamani-cms",
+			"vars": {
+				"APP_ENV": "production",
+				"APP_ORIGIN": "https://cms.drmarudhamani.in",
+				// Testing: Resend's shared test sender needs no domain setup, but only delivers to the email
+				// address that owns the Resend account (nexverrtech@gmail.com). Before real use, verify a domain
+				// in Resend (drmarudhamani.in) and change this to an address on it, e.g. "Marudhamani Dental <no-reply@drmarudhamani.in>".
+				"EMAIL_FROM": "Marudhamani Dental <onboarding@resend.dev>",
+				"WEBSITE_ORIGINS": "https://drmarudhamani.in,https://www.drmarudhamani.in,https://marudhamanidental.nexverrtech.com"
+			},
+			"triggers": {
+				"crons": [
+					"0 * * * *"
+				]
+			},
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "marudhamani-cms",
+					"database_id": "0f570fbd-4b16-4512-9cc8-eb5df86e5945",
+					"migrations_dir": "migrations"
+				},
+				{
+					"binding": "RESTORE_DB",
+					"database_name": "marudhamani-cms-restore",
+					"database_id": "57cba2c9-2064-4a95-9e48-bdf55fdfd39a",
+					"migrations_dir": "migrations"
+				}
+			],
+			// File storage (R2) is not set up yet (Cloudflare free plan). Without it, document uploads and the
+			// monthly cloud backup are switched off; everything else works, and admins can download an encrypted
+			// backup from Cloud Backup. To switch it on later: enable R2 in the dashboard, run
+			//   npx wrangler r2 bucket create marudhamani-files
+			//   npx wrangler r2 bucket create marudhamani-backups
+			// then uncomment this block and deploy. No code changes are needed.
+			// "r2_buckets": [
+			// 	{ "binding": "FILES", "bucket_name": "marudhamani-files" },
+			// 	{ "binding": "BACKUPS", "bucket_name": "marudhamani-backups" }
+			// ],
+			"routes": [
+				{
+					"pattern": "cms.drmarudhamani.in",
+					"custom_domain": true
+				}
+			]
+		}
+	}
+	// Secrets (never commit): wrangler secret put <NAME> [--env production]
+	//   PASSWORD_PEPPER, BACKUP_ENCRYPTION_KEY (base64, 32 bytes), RESEND_API_KEY, WEBSITE_API_KEY
 }

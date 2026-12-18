@@ -1,4 +1,5 @@
 import { Banknote, Building2, CircleDollarSign, CreditCard, FileText, Plus, Printer, Receipt, RotateCcw, Smartphone, Trash2, Wallet, XCircle } from "lucide-react";
+import { openPrintPage } from "../lib/pwa";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { EXPENSE_CATEGORIES, PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from "../../../shared/domain";
@@ -289,7 +290,6 @@ export function InvoiceDetailPage() {
   const confirm = useConfirm();
   const nav = useNavigate();
   const q = useApi<{ invoice: any; items: any[]; payments: any[]; refunds: any[]; creditNotes: any[]; patient: any }>(`/api/invoices/${id}`);
-  const adv = useApi<{ advanceBalancePaise: number }>(q.data ? `/api/patients/${q.data.patient.id}/billing` : null);
   const [modal, setModal] = useState<"" | "pay" | "credit" | "refund" | "void">("");
   const [pay, setPay] = useState<Lines>({});
   const [amount, setAmount] = useState(0);
@@ -304,7 +304,7 @@ export function InvoiceDetailPage() {
       if (modal === "credit") { if (!(await confirm({ title: "Issue credit note?", body: `${inr(amount)} will be credited against ${inv.invoice_no}. This reduces the amount owed and cannot be undone.` }))) return; await api.post("/api/credit-notes", { invoiceId: id, amountPaise: amount, reason }, idem); toast("Credit note issued", "success"); }
       if (modal === "refund") { if (!(await confirm({ title: "Issue refund?", body: `Refund ${inr(amount)} by ${PAYMENT_METHOD_LABELS[method]}. Hand over the money before confirming.`, danger: true }))) return; await api.post("/api/refunds", { patientId: inv.patient_id, invoiceId: id, amountPaise: amount, method, reason }, idem); toast("Refund recorded", "success"); }
       if (modal === "void") { await api.post(`/api/invoices/${id}/void`, { reason }); toast("Invoice voided", "success"); }
-      setModal(""); q.reload(); adv.reload();
+      setModal(""); q.reload();
     } catch (e) { onErr(e); }
   });
   return (
@@ -314,13 +314,13 @@ export function InvoiceDetailPage() {
       const payTotal = Object.values(pay).reduce((a, v) => a + (v ?? 0), 0);
       return (
         <>
-          <PageHeader eyebrow={fmtDate(inv.invoice_date)} title={`Invoice ${inv.invoice_no}`} subtitle={`${patient.name} · ${patient.patient_no}${inv.doctor_name ? ` · ${inv.doctor_name}` : ""}`}
+          <PageHeader eyebrow={fmtDate(inv.invoice_date)} title={`Bill ${inv.invoice_no}`} subtitle={`${patient.name} · ${patient.patient_no}${inv.doctor_name ? ` · ${inv.doctor_name}` : ""}`}
             actions={<>
               {payBadge(inv)}
-              <Button icon={<Printer />} onClick={() => { logPrint({ docType: "invoice", docId: id, docLabel: inv.invoice_no, paper: "A4" }); openFile(`/api/documents/invoice/${id}.pdf`).catch(onErr); }}>A4 invoice</Button>
-              {live && bal > 0 && can("billing.write") && <Button variant="primary" onClick={() => open("pay")}>Record payment</Button>}
+              <Button icon={<Printer />} onClick={() => openPrintPage(`/print/bill/${id}`)}>Print bill</Button>
+              {live && bal > 0 && can("billing.write") && <Button variant="primary" onClick={() => open("pay")}>Collect balance {inr(bal)}</Button>}
             </>} />
-          {inv.status === "void" && <div style={{ marginBottom: 12 }}><Alert tone="danger">This invoice is void: {inv.void_reason}</Alert></div>}
+          {inv.status === "void" && <div style={{ marginBottom: 12 }}><Alert tone="danger">This bill was cancelled: {inv.void_reason}</Alert></div>}
           <div className="split">
             <div className="stack">
               <Card title="Items" flush>
@@ -335,7 +335,6 @@ export function InvoiceDetailPage() {
                 {payments.length ? <ul className="list">{payments.map((p: any) => (
                   <li key={p.id}>
                     <div className="grow"><div className="strong">{p.receipt_no} · {inr(p.amount_paise)}</div><div className="small muted">{fmtDateTime(p.received_at)} · {p.lines.map((l: any) => `${PAYMENT_METHOD_LABELS[l.method as PaymentMethod]} ${inr(l.amount_paise)}`).join(" + ")} · {p.received_by_name}</div></div>
-                    <Button size="xs" icon={<Printer />} onClick={() => openReceipt(p.id)}>Receipt</Button>
                   </li>))}</ul> : <Empty title="No payments yet" />}
               </Card>
               {(refunds.length > 0 || creditNotes.length > 0) && (
@@ -355,31 +354,24 @@ export function InvoiceDetailPage() {
                   {inv.tax_paise > 0 && <div className="t-row"><span>Tax</span><span>{inr(inv.tax_paise)}</span></div>}
                   <div className="t-row grand"><span>Total</span><span>{inr(inv.total_paise)}</span></div>
                   {credited > 0 && <div className="t-row"><span>Credit notes</span><span>-{inr(credited)}</span></div>}
-                  <div className="t-row"><span>Paid (net of refunds)</span><span>{inr(paid)}</span></div>
+                  <div className="t-row"><span>Paid</span><span>{inr(paid)}</span></div>
                   <div className="t-row strong"><span>Balance</span><span style={{ color: bal > 0 ? "var(--danger)" : undefined }}>{inr(Math.max(0, bal))}</span></div>
                 </div>
                 {inv.discount_paise > 0 && <p className="tiny muted" style={{ marginTop: 10 }}>Discount reason: {inv.discount_reason} · approved by {inv.discount_approved_by_name}</p>}
                 {inv.notes && <p className="small" style={{ marginTop: 10 }}>{inv.notes}</p>}
                 <p className="tiny muted" style={{ marginTop: 10 }}>Created {fmtDateTime(inv.created_at)} by {inv.created_by_name}</p>
               </Card>
-              {live && (can("billing.credit_note") || can("billing.refund") || can("billing.void")) && (
-                <Card title="Corrections">
-                  <div className="stack-sm">
-                    {can("billing.credit_note") && <Button block icon={<FileText />} disabled={inv.total_paise - credited <= 0} onClick={() => open("credit")}>Issue credit note</Button>}
-                    {can("billing.refund") && <Button block icon={<RotateCcw />} disabled={paid <= 0} onClick={() => open("refund")}>Refund payment</Button>}
-                    {can("billing.void") && <Button block variant="ghost" icon={<XCircle />} disabled={paid > 0} onClick={() => open("void")}>Void invoice</Button>}
-                    <p className="tiny muted">The original invoice is never changed. Every correction is a separate numbered record.</p>
-                  </div>
-                </Card>
+              {live && can("billing.void") && paid <= 0 && (
+                <Button block variant="ghost" icon={<XCircle />} onClick={() => open("void")}>Cancel this bill</Button>
               )}
-              <Button variant="ghost" onClick={() => nav(`/patients/${patient.id}?tab=billing`)}>Patient account</Button>
+              <Button variant="ghost" onClick={() => nav(`/patients/${patient.id}?tab=billing`)}>Patient's bills</Button>
             </div>
           </div>
-          <Modal open={!!modal} onClose={() => setModal("")} title={{ pay: "Record payment", credit: "Credit note", refund: "Refund", void: "Void invoice", "": "" }[modal]}
+          <Modal open={!!modal} onClose={() => setModal("")} title={{ pay: "Collect balance", credit: "Credit note", refund: "Refund", void: "Cancel bill", "": "" }[modal]}
             footer={<><Button onClick={() => setModal("")}>Cancel</Button><Button variant={modal === "void" || modal === "refund" ? "danger" : "primary"} busy={busy} onClick={act}
               disabled={modal === "pay" ? payTotal <= 0 || payTotal > bal : modal === "void" ? reason.trim().length < 3 : amount <= 0 || reason.trim().length < 3 || (modal === "refund" && amount > paid) || (modal === "credit" && amount > inv.total_paise - credited)}>
-              {modal === "pay" ? `Record ${inr(payTotal)}` : modal === "void" ? "Void invoice" : "Confirm"}</Button></>}>
-            {modal === "pay" && <PaymentEntry due={bal} lines={pay} setLines={setPay} advanceAvailable={adv.data?.advanceBalancePaise ?? 0} />}
+              {modal === "pay" ? `Record ${inr(payTotal)}` : modal === "void" ? "Cancel bill" : "Confirm"}</Button></>}>
+            {modal === "pay" && <PaymentEntry due={bal} lines={pay} setLines={setPay} />}
             {(modal === "credit" || modal === "refund") && (
               <div className="stack">
                 <MoneyInput label="Amount" valuePaise={amount} onChange={setAmount} help={modal === "refund" ? `Up to ${inr(paid)} paid on this invoice` : `Up to ${inr(inv.total_paise - credited)}`} autoFocus />
@@ -387,7 +379,7 @@ export function InvoiceDetailPage() {
                 <TextArea label="Reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} />
               </div>
             )}
-            {modal === "void" && <div className="stack"><Alert tone="warn">Voiding cancels the whole invoice. It stays in the records, marked void.</Alert><TextArea label="Reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} autoFocus /></div>}
+            {modal === "void" && <div className="stack"><Alert tone="warn">Cancelling marks the whole bill as cancelled. It stays in the records for audit.</Alert><TextArea label="Reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} autoFocus /></div>}
           </Modal>
         </>
       );

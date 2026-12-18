@@ -10,6 +10,8 @@ interface AuthState {
   clinic: Clinic;
   loading: boolean;
   env: string;
+  /** Whether cloud file storage (R2) is set up: document uploads and cloud backups need it. */
+  storage: { documents: boolean; backups: boolean };
   refresh: () => Promise<void>;
   logout: () => Promise<void>;
   can: (p: Permission) => boolean;
@@ -24,6 +26,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [clinic, setClinic] = useState<Clinic>(DEFAULT_CLINIC);
   const [env, setEnv] = useState("");
+  const [storage, setStorage] = useState({ documents: true, backups: true });
   const [loading, setLoading] = useState(true);
   const [idleMinutes, setIdleMinutes] = useState(30);
   const [warning, setWarning] = useState(false);
@@ -31,12 +34,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const r = await api.get<{ user: Me; csrf: string; clinic: Clinic; idleMinutes: number; env: string }>("/api/auth/me");
+      const r = await api.get<{ user: Me; csrf: string; clinic: Clinic; idleMinutes: number; env: string; storage?: { documents: boolean; backups: boolean } }>("/api/auth/me");
       setCsrf(r.csrf);
       setMe(r.user);
       setClinic({ ...DEFAULT_CLINIC, ...r.clinic });
       setIdleMinutes(r.idleMinutes);
       setEnv(r.env);
+      if (r.storage) setStorage(r.storage);
     } catch (e) {
       if (!(e instanceof ApiError) || e.status === 401) setMe(null);
     } finally {
@@ -71,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [me, idleMinutes, logout]);
 
   const value: AuthState = {
-    me, clinic, loading, env, refresh, logout,
+    me, clinic, loading, env, storage, refresh, logout,
     can: (p) => can(me?.role, p),
     isSigner: !!me?.doctorId && (me.role === "dentist" || me.role === "admin"),
   };

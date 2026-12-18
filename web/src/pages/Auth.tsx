@@ -10,10 +10,10 @@ function Side() {
   return (
     <div className="auth-side">
       <div className="row" style={{ gap: 12 }}>
-        <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden><circle cx="20" cy="20" r="19" fill="#F7F5F0" /><path d="M13.5 13.2c2.2-1.6 4.4-1 6.5 0 2.1-1 4.3-1.6 6.5 0 2.3 1.8 2 5.4.9 8.3-.7 1.9-1.1 4.4-1.6 6.7-.3 1.4-1.9 1.5-2.3.1l-1.6-5.1c-.4-1.3-2.3-1.3-2.7 0l-1.6 5.1c-.4 1.4-2 1.3-2.3-.1-.5-2.3-.9-4.8-1.6-6.7-1.1-2.9-1.4-6.5.8-8.3Z" fill="none" stroke="#183448" strokeWidth="1.6" /></svg>
+        <span className="brand-mark brand-mark-lg" aria-hidden><img src="/brand/emblem.png" alt="" /></span>
         <div><div style={{ fontFamily: "var(--font-display)", fontWeight: 600 }}>Dr. C. Marudhamani Dental Clinic</div><div className="small" style={{ opacity: 0.7 }}>Erode · Clinic Management</div></div>
       </div>
-      <h1 className="desktop-only">Patient records, appointments and billing — kept in one secure place.</h1>
+      <h1 className="desktop-only">Patient records, prescriptions and billing — kept in one secure place.</h1>
       <p className="small desktop-only" style={{ opacity: 0.65, maxWidth: 380 }}>For authorised clinic staff only. Every access to patient records is logged.</p>
     </div>
   );

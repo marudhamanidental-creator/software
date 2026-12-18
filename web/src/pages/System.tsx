@@ -1,4 +1,4 @@
-import { CheckCircle2, Cloud, Download, KeyRound, Link2, Lock, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Cloud, Download, KeyRound, Link2, Lock, Play, Plus, RefreshCw, Send, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { backupName, ROLE_LABELS, ROLES, type Role } from "../../../shared/domain";
@@ -10,6 +10,35 @@ import { Alert, Async, Badge, Button, Card, DataTable, DoctorSelect, Empty, Inpu
 import { clearPrintSettings } from "./Print";
 
 // ─────────── Cloud backup ───────────
+/** Turns the email provider's raw error into a plain reason and the steps that fix it. */
+export function emailProblem(err: string | null | undefined, from: string): { reason: string; fix: string[] } {
+  const e = String(err ?? "");
+  const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "").toLowerCase();
+  if (/^Development:/.test(e)) return { reason: "This is the test copy of the app on this computer; it never sends real emails.", fix: ["Use Send test email on the live system to check real delivery."] };
+  if (/RESEND_API_KEY|not configured/i.test(e)) return { reason: "The email service key has not been added to the live system.", fix: [
+    "Create an API key at resend.com (API Keys → Create, permission: Sending access).",
+    "In the clinic-app folder run: npx wrangler secret put RESEND_API_KEY --env production, and paste the key.",
+    "Come back here and click Send test email." ] };
+  if (/testing emails|own email address/i.test(e)) return { reason: "Resend is in test mode: until a domain is verified it only delivers to the email address the Resend account was created with.", fix: [
+    "Send to that address (Settings → Backup → administrator email), or sign in to resend.com with the address you want to receive at and create the API key there.",
+    "For real use: verify a domain in resend.com → Domains, set EMAIL_FROM in wrangler.jsonc to an address on it and run npm run deploy:prod." ] };
+  if (/domain.*not verified|verify.*domain|not.*verified/i.test(e) || /HTTP 403/.test(e) && /domain/i.test(e)) return { reason: `The sender domain "${domain}" is not verified in Resend, so Resend refuses to send from it.`, fix: [
+    `In resend.com → Domains, add "${domain}" and copy the DNS records it shows.`,
+    `Add those records where "${domain}" is managed (for a domain on Cloudflare: Cloudflare → DNS), then click Verify in Resend.`,
+    `Or send from a domain you already control: set EMAIL_FROM in wrangler.jsonc (env.production) to an address on a verified domain and run npm run deploy:prod.`,
+    "Then click Send test email." ] };
+  if (/HTTP 401|invalid.*api key|api key.*invalid/i.test(e)) return { reason: "The email service key is wrong or was deleted.", fix: [
+    "Create a new API key at resend.com.", "Run: npx wrangler secret put RESEND_API_KEY --env production, and paste the new key.", "Then click Send test email." ] };
+  if (/HTTP 429/.test(e)) return { reason: "The email service is limiting how fast emails are sent. It will retry automatically.", fix: ["No action needed; wait an hour, or click Send again."] };
+  if (/Network error/i.test(e)) return { reason: "The email service could not be reached for a moment. It will retry automatically.", fix: ["No action needed; or click Send again."] };
+  return { reason: e ? `The email service refused the message: ${e}` : "The email has not been delivered yet.", fix: ["Click Send test email to see the current reason."] };
+}
+
+const EMAIL_BADGE: Record<string, { tone: "ok" | "warn" | "danger" | "info" | ""; label: string }> = {
+  sent: { tone: "ok", label: "Sent" }, retrying: { tone: "warn", label: "Not sent yet" }, failed: { tone: "danger", label: "Failed" },
+  failure_notified: { tone: "info", label: "Failure alert sent" }, no_recipient: { tone: "warn", label: "No email set" }, logged_dev: { tone: "", label: "Logged (dev)" },
+};
+
 export function BackupsPage() {
   const toast = useToast();
   const onErr = useErrorHandler();
@@ -19,6 +48,10 @@ export function BackupsPage() {
   const [detail, setDetail] = useState<any | null>(null);
   const [discard, setDiscard] = useState<any | null>(null);
   const [note, setNote] = useState("");
+  const { storage } = useAuth();
+  const [saveLocal, saving] = useAction(async () => {
+    try { await downloadFile("/api/backups/download-now", "marudhamani_backup.sql.enc"); toast("Encrypted backup downloaded. Keep a copy somewhere safe.", "success"); } catch (e) { onErr(e); }
+  });
   const [run, running] = useAction(async () => {
     if (!(await confirm({ title: "Run a backup now?", body: "This creates an encrypted copy of the database and documents, verifies every file and emails the administrator. It can take a few minutes." }))) return;
     try {
@@ -44,19 +77,48 @@ export function BackupsPage() {
   const [doDiscard, discarding] = useAction(async () => {
     try { const r = await api.post<{ freedBytes: number }>(`/api/backups/${discard.id}/discard-failed`, { confirm: true, note }); toast(`Removed partial files (${bytes(r.freedBytes)})`, "success"); setDiscard(null); q.reload(); } catch (e) { onErr(e); }
   });
+  const [testOpen, setTestOpen] = useState(false);
+  const [testTo, setTestTo] = useState("");
+  const [testResult, setTestResult] = useState<{ ok: boolean; error?: string } | null>(null);
+  const [sendTest, testing] = useAction(async () => {
+    try { const r = await api.post<{ ok: boolean; error?: string }>("/api/email-test", { to: testTo }); setTestResult(r); if (r.ok) toast(`Test email sent to ${testTo}`, "success"); } catch (e) { onErr(e); }
+  });
+  const [resend, resending] = useAction(async (emailId: string) => {
+    try { const r = await api.post<{ sent: number; failed: number }>(`/api/email-outbox/${emailId}/retry`); toast(r.sent ? "Backup email sent" : "Still not sent — see the reason shown", r.sent ? "success" : "error"); } catch (e) { onErr(e); }
+    q.reload();
+  });
+  const openTest = () => { setTestTo(q.data?.settings?.adminEmails?.[0] ?? ""); setTestResult(null); setTestOpen(true); };
   const s = q.data?.settings;
   return (
     <>
-      <PageHeader title="Cloud backup" subtitle="Encrypted monthly backups in private cloud storage, verified before success is reported."
-        actions={<><Button icon={<Trash2 />} busy={cleaning} onClick={cleanup}>Apply retention</Button><Button variant="primary" icon={<Play />} busy={running} onClick={run}>Back up now</Button></>} />
+      <PageHeader title="Cloud backup" subtitle={storage.backups ? "Encrypted monthly backups in private cloud storage, verified before success is reported." : "Cloud storage is not set up yet: download an encrypted backup to this computer instead."}
+        actions={<><Button icon={<Download />} busy={saving} onClick={saveLocal}>Download backup to this computer</Button><Button icon={<Send />} onClick={openTest}>Send test email</Button>{storage.backups && <><Button icon={<Trash2 />} busy={cleaning} onClick={cleanup}>Apply retention</Button><Button variant="primary" icon={<Play />} busy={running} onClick={run}>Back up now</Button></>}</>} />
+      {!storage.backups && (
+        <Alert tone="warn" title="Monthly cloud backup is off: cloud storage (R2) is not set up">
+          Until it is, <b>download a backup to this computer at least once a week</b> and keep a copy on a pen drive or Google Drive. The file is encrypted: it can only be opened with the clinic's backup key (see README → "Restore a downloaded backup"). Cloudflare also keeps its own 7-day history of the database (Time Travel).
+        </Alert>
+      )}
       <Async q={q}>{(d) => (
         <div className="stack">
           <div className="grid grid-4">
-            <div className="card stat"><div className="label">Schedule</div><div className="value" style={{ fontSize: 18 }}>{s.enabled ? `Day ${s.dayOfMonth}, ${String(s.hourUtc).padStart(2, "0")}:00 UTC` : "Disabled"}</div><div className="hint">Monthly · change in Settings</div></div>
+            <div className="card stat"><div className="label">Schedule</div><div className="value" style={{ fontSize: 18 }}>{!storage.backups ? "Off (no cloud storage)" : s.enabled ? `Day ${s.dayOfMonth}, ${String(s.hourUtc).padStart(2, "0")}:00 UTC` : "Disabled"}</div><div className="hint">Monthly · change in Settings</div></div>
             <div className="card stat"><div className="label">Last successful</div><div className="value" style={{ fontSize: 18 }}>{d.backups.find((b) => b.status === "success")?.period.replace("_", "-") ?? "None yet"}</div><div className="hint">{d.backups.find((b) => b.status === "success")?.completed_at ? relTime(d.backups.find((b) => b.status === "success").completed_at) : "Run a backup to start"}</div></div>
             <div className="card stat"><div className="label">Retention</div><div className="value" style={{ fontSize: 18 }}>{s.keepFullBackups} full · {s.keepSummaries} summaries</div><div className="hint">Originals are never deleted</div></div>
             <div className="card stat"><div className="label">Notify</div><div className="value" style={{ fontSize: 14 }}>{s.adminEmails?.length ? s.adminEmails.join(", ") : "No email set"}</div><div className="hint">{s.adminEmails?.length ? "Gets success and failure emails" : "Add an address in Settings"}</div></div>
           </div>
+          {(() => {
+            const b = d.backups.find((x) => x.status === "success");
+            if (!b || !b.email_id || b.email_outbox_status === "sent" || b.email_status === "sent" || !s.adminEmails?.length) return null;
+            const p = emailProblem(b.email_error, (d as any).email?.from ?? "");
+            return (
+              <Alert tone="warn" title={`Backup email not delivered to ${s.adminEmails.join(", ")}`}>
+                <p style={{ margin: "0 0 6px" }}>The backup itself is safe (saved and verified). Only the notification email failed. <b>Reason:</b> {p.reason}</p>
+                <ol style={{ margin: "0 0 8px", paddingLeft: 20 }}>{p.fix.map((f) => <li key={f}>{f}</li>)}</ol>
+                {b.email_outbox_status === "pending" && b.email_next_at && <p className="small muted" style={{ margin: "0 0 8px" }}>Attempt {b.email_attempts} of 8 failed; next automatic try at {fmtDateTime(b.email_next_at)}.</p>}
+                <div className="row"><Button size="sm" icon={<RefreshCw />} busy={resending} onClick={() => resend(b.email_id)}>Send again</Button><Button size="sm" icon={<Send />} onClick={openTest}>Send test email</Button></div>
+              </Alert>
+            );
+          })()}
           {!s.adminEmails?.length && <Alert tone="warn">No administrator email is configured, so backup notifications cannot be sent. Add one in Settings → Backup.</Alert>}
           <Card flush title="Backup history">
             <DataTable rows={d.backups} rowKey={(b) => b.id} onRowClick={setDetail} empty={<Empty title="No backups yet" icon={<Cloud />} />} columns={[
@@ -64,13 +126,23 @@ export function BackupsPage() {
               { key: "s", label: "Status", render: (b) => <div className="row"><StatusBadge status={b.status} />{b.verified ? <Badge tone="ok"><ShieldCheck size={12} /> Verified</Badge> : null}</div> },
               { key: "z", label: "Size", render: (b) => bytes(b.total_bytes) },
               { key: "r", label: "Restore test", render: (b) => b.restore_result ? <Badge tone={b.restore_result.ok ? "ok" : "danger"}>{b.restore_result.ok ? "Passed" : "Failed"} · {relTime(b.restore_tested_at)}</Badge> : <span className="muted small">Not tested</span> },
-              { key: "e", label: "Email", render: (b) => titleCase(b.email_status), hideMobile: true },
+              { key: "e", label: "Email", render: (b) => { const st = b.email_outbox_status === "sent" ? "sent" : b.email_status; const x = EMAIL_BADGE[st]; return x ? <Badge tone={x.tone}>{x.label}</Badge> : <span className="muted small">{st ? titleCase(st) : "—"}</span>; } },
               { key: "a", label: "", render: (b) => b.status === "success" ? <div className="row"><Button size="xs" icon={<Link2 />} busy={linking} onClick={() => link(b.id)}>Download</Button><Button size="xs" busy={restoring} onClick={() => restore(b.id)}>Test restore</Button></div> : b.status === "failed" ? <Button size="xs" variant="ghost" onClick={() => { setDiscard(b); setNote(""); }}>Discard partial files</Button> : null },
             ]} />
           </Card>
           <Alert tone="info" title="Restoring">Download the backup files, then follow docs/RESTORE.md. The "Test restore" button loads the backup into a separate scratch database and checks every table count and financial total against the backup manifest — it never touches live data. Keeping a second copy outside Cloudflare (for example on an encrypted drive in the clinic) is recommended.</Alert>
         </div>
       )}</Async>
+      <Modal open={testOpen} onClose={() => setTestOpen(false)} title="Send a test email"
+        footer={<><Button onClick={() => setTestOpen(false)}>Close</Button><Button variant="primary" icon={<Send />} busy={testing} disabled={!testTo} onClick={sendTest}>Send</Button></>}>
+        <div className="stack-sm">
+          <p className="small muted" style={{ margin: 0 }}>Sends one short email right now, to check that backup and alert emails can be delivered.</p>
+          <Input label="Send to" type="email" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
+          {testResult && (testResult.ok
+            ? <Alert tone="ok" title="Sent">The email service accepted it. Check the inbox (and the spam folder) of {testTo}.</Alert>
+            : (() => { const p = emailProblem(testResult.error, q.data ? (q.data as any).email?.from ?? "" : ""); return <Alert tone="danger" title="Not sent"><p style={{ margin: "0 0 6px" }}>{p.reason}</p><ol style={{ margin: 0, paddingLeft: 20 }}>{p.fix.map((f) => <li key={f}>{f}</li>)}</ol></Alert>; })())}
+        </div>
+      </Modal>
       <Modal open={!!detail} onClose={() => setDetail(null)} wide title={detail ? backupName(detail.period) : ""}>
         {detail && <div className="stack">
           <dl className="kv">
@@ -344,10 +416,19 @@ export function SettingsPage() {
       <div style={{ marginTop: 16, maxWidth: 860 }}>
         <Card>{!v ? <Async q={q}>{() => null}</Async> : (
           <div className="stack">
-            {tab === "clinic" && <div className="form-grid">{f("name", "Clinic name")}{f("shortName", "Short name")}<TextArea wrapClass="full" label="Address (printed on documents)" rows={2} value={v.address} onChange={(e) => setV({ ...v, address: e.target.value })} maxLength={400} />{f("phone", "Phone")}{f("email", "Email")}{f("gstin", "GSTIN", { help: "Leave blank if not registered" })}{f("website", "Website")}{f("hours", "Working hours text")}</div>}
+            {tab === "clinic" && <div className="form-grid">{f("name", "Clinic name")}{f("shortName", "Short name")}<TextArea wrapClass="full" label="Address (printed on documents)" rows={2} value={v.address} onChange={(e) => setV({ ...v, address: e.target.value })} maxLength={400} />{f("phone", "Phone")}{f("email", "Email")}{f("gstin", "GSTIN", { help: "15 characters, e.g. 33ABCDE1234F1Z5. Leave blank if not registered for GST." })}{f("website", "Website")}{f("hours", "Working hours text")}</div>}
             {tab === "billing" && <div className="form-grid">
               {f("receptionistMaxDiscountPct", "Max discount without approval (%)", { num: true })}
-              <div className="stack-sm">{chk("taxEnabled", "Charge tax on catalogue items")}<span className="small muted">Healthcare services are generally GST-exempt; confirm with your accountant.</span></div>
+              <div className="full stack-sm">
+                {chk("taxEnabled", "Show GST on bills")}
+                <span className="small muted">Each treatment's GST rate is set in the Treatment Price List (0% = exempt). Healthcare services by a clinic are generally GST-exempt, while cosmetic treatments may be taxable. Confirm the rates with your accountant. The bill prints as "Bill / Receipt", with the GST details shown when GST is charged.</span>
+              </div>
+              {v.taxEnabled && !q.data?.settings?.clinic?.gstin && <div className="full"><Alert tone="warn">No GSTIN is saved under the Clinic tab. Enter it there so it prints on bills and prescriptions.</Alert></div>}
+              {v.taxEnabled && <>
+                <div className="stack-sm">{chk("taxInclusive", "Treatment fees already include GST")}<span className="small muted">On: the patient pays the listed fee and the bill shows the GST inside it. Off: GST is added on top of the fee.</span></div>
+                {f("sacCode", "SAC code printed on bills", { help: "999312 = medical and dental services" })}
+                <Select label="Default GST rate" value={String(v.defaultGstBp ?? 1800)} onChange={(e) => setV({ ...v, defaultGstBp: Number(e.target.value) })} options={[0, 500, 1200, 1800, 2800].map((bp) => ({ value: String(bp), label: bp ? `${bp / 100}%` : "0% (exempt)" }))} help="Used for new treatments in the price list and for treatments typed on the Billing screen." />
+              </>}
               <Input wrapClass="full" label="Receipt footer" value={v.receiptFooter} onChange={(e) => setV({ ...v, receiptFooter: e.target.value })} maxLength={200} />
               {f("invoicePrefix", "Invoice prefix (display)")}{f("receiptPrefix", "Receipt prefix (display)")}
             </div>}
@@ -372,7 +453,7 @@ export function SettingsPage() {
               {f("sessionIdleMinutes", "Sign out after idle (minutes)", { num: true })}{f("sessionMaxHours", "Maximum session length (hours)", { num: true })}
               {f("lockoutThreshold", "Failed sign-ins before lockout", { num: true })}{f("lockoutMinutes", "Lockout duration (minutes)", { num: true })}
             </div>}
-            <div className="form-actions"><Button onClick={() => setV(structuredClone(q.data!.settings[tab]))}>Reset</Button><Button variant="primary" icon={<CheckCircle2 />} busy={busy} onClick={save}>Save {tab} settings</Button></div>
+            <div className="form-actions"><Button onClick={() => setV(structuredClone(q.data!.settings[tab]))}>Reset</Button><Button data-enter-submit variant="primary" icon={<CheckCircle2 />} busy={busy} onClick={save}>Save {tab} settings</Button></div>
           </div>
         )}</Card>
       </div>

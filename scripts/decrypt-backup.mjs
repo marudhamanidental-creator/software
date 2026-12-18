@@ -3,6 +3,7 @@
  * Offline decryption of a Marudhamani backup — works without the Worker, D1 or Cloudflare.
  *
  *   BACKUP_ENCRYPTION_KEY=<base64 key> node scripts/decrypt-backup.mjs <download-folder> <output-folder>
+ *   BACKUP_ENCRYPTION_KEY=<base64 key> node scripts/decrypt-backup.mjs <file.sql.enc> <output-folder>
  *
  * <download-folder> must contain backup_manifest.json and the *.enc files of ONE backup (any sub-folder
  * layout; files are matched by name). Each file is decrypted (AES-256-GCM; the original object key is the
@@ -27,6 +28,23 @@ const raw = Buffer.from(keyB64, "base64");
 if (raw.length !== 32) { console.error("BACKUP_ENCRYPTION_KEY must be set to the 32-byte base64 key used by the clinic system."); process.exit(2); }
 
 mkdirSync(outDir, { recursive: true });
+
+// Single file from "Download backup to this computer" (Cloud Backup page): one encrypted SQL dump, no manifest.
+if (statSync(inDir).isFile()) {
+  const data = readFileSync(inDir);
+  if (!data.subarray(0, 5).equals(Buffer.from("MDCB1"))) { console.error("Not a Marudhamani backup file."); process.exit(1); }
+  const key1 = await webcrypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  try {
+    const plain = Buffer.from(await webcrypto.subtle.decrypt({ name: "AES-GCM", iv: data.subarray(5, 17), additionalData: Buffer.from("marudhamani-local-backup/1") }, key1, data.subarray(17)));
+    const out = join(outDir, basename(inDir).replace(/\.enc$/, ""));
+    writeFileSync(out, plain);
+    console.log(`OK  ${out} (${plain.length} bytes)`);
+    process.exit(0);
+  } catch {
+    console.error("FAILED: wrong key or damaged file."); process.exit(1);
+  }
+}
+
 const walk = (d) => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : [p]; });
 const all = walk(inDir);
 const manifestPath = all.find((p) => basename(p) === "backup_manifest.json");

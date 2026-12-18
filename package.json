@@ -17,7 +17,9 @@
     "test:api": "wrangler d1 execute DB --local --command 'DELETE FROM rate_limits' >/dev/null && node --test tests/api.e2e.mjs",
     "deploy:prod": "npm run build:web && wrangler deploy --env production",
     "audit:deps": "npm audit --audit-level=high",
-    "serve": "wrangler dev --local --port 8787 --show-interactive-dev-session=false"
+    "serve": "wrangler dev --local --port 8787 --show-interactive-dev-session=false",
+    "test:qa": "wrangler d1 execute DB --local --command 'DELETE FROM rate_limits' >/dev/null && node --test tests/qa.security.mjs",
+    "test:all": "npm run typecheck && npm test && npm run build:web && npm run test:api && npm run test:qa && npm run audit:deps"
   },
   "dependencies": {
     "lucide-react": "^1.89.0",

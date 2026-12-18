@@ -6,6 +6,7 @@ import { rupeesToPaise } from "../../../shared/money";
 import { api, qs, type ApiError } from "../lib/api";
 import { ageOf, genderLabel, initials, titleCase } from "../lib/format";
 import { useApi, useDebounced } from "../lib/hooks";
+import { advanceFrom } from "../lib/enterNav";
 
 // ─────────── Layout primitives ───────────
 export function PageHeader({ title, subtitle, actions, eyebrow }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; eyebrow?: string }) {
@@ -168,15 +169,23 @@ export function Async<T>({ q, children, empty }: { q: { data: T | null; error: A
 // ─────────── Modal & confirm ───────────
 export function Modal({ open, onClose, title, children, footer, wide, closeDisabled }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; closeDisabled?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Latest close handler and busy flag, read through refs so the effect below runs only when the
+  // modal opens or closes. (Depending on them re-ran it on every keystroke, which moved the cursor
+  // back to the first field after each letter typed.)
+  const closeRef = useRef(onClose); closeRef.current = onClose;
+  const busyRef = useRef(closeDisabled); busyRef.current = closeDisabled;
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !closeDisabled) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !busyRef.current) closeRef.current(); };
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
-    setTimeout(() => ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])")?.focus(), 30);
-    return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = ""; prev?.focus?.(); };
-  }, [open, onClose, closeDisabled]);
+    const t = setTimeout(() => {
+      const el = ref.current;
+      if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([data-close])")?.focus();
+    }, 30);
+    return () => { clearTimeout(t); document.removeEventListener("keydown", onKey); document.body.style.overflow = ""; prev?.focus?.(); };
+  }, [open]);
   if (!open) return null;
   return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !closeDisabled) onClose(); }}>
@@ -256,22 +265,32 @@ export function PatientPicker({ value, onChange, label = "Patient", error, autoF
   const res = useApi<{ patients: PatientLite[] }>(dq.trim().length >= 2 ? `/api/patients${qs({ q: dq.trim(), limit: 8 })}` : null);
   const list = res.data?.patients ?? [];
   const id = useId();
+  const wrap = useRef<HTMLDivElement>(null);
+  // After a patient is chosen, go straight to the next field (or the main button), so Enter, Enter prints.
+  const pick = (p: PatientLite) => { onChange(p); setQ(""); setTimeout(() => advanceFrom(wrap.current), 60); };
+  const qRef = useRef(q); qRef.current = q;
+  // Enter pressed before the results arrived: look the patient up now and pick the best match.
+  const pickWhenReady = (term: string) => {
+    api.get<{ patients: PatientLite[] }>(`/api/patients${qs({ q: term, limit: 8 })}`)
+      .then((r) => { if (qRef.current.trim() === term && r.patients[0]) pick(r.patients[0]); })
+      .catch(() => {});
+  };
   if (value) {
     return (
-      <Field label={label} required={required}>
+      <div ref={wrap}><Field label={label} required={required}>
         <div className="selected-patient">
           <div className="avatar">{initials(value.name)}</div>
           <div className="grow truncate" style={{ flex: 1 }}>
             <div className="strong truncate">{value.name}</div>
             <div className="small muted">{value.patient_no} · {value.mobile} · {genderLabel(value.gender)} {value.age !== undefined ? `· ${ageOf(value)}` : ""}</div>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => onChange(null)}>Change</Button>
+          <Button size="sm" variant="ghost" onClick={() => { onChange(null); setTimeout(() => document.getElementById(id)?.focus(), 60); }}>Change</Button>
         </div>
-      </Field>
+      </Field></div>
     );
   }
   return (
-    <Field label={label} error={error} required={required} htmlFor={id} help="Search by name, patient ID or mobile number">
+    <div ref={wrap}><Field label={label} error={error} required={required} htmlFor={id} help="Search by name, patient ID or mobile number">
       <div className="combo">
         <div className="topbar-search" style={{ maxWidth: "none" }}>
           <Search />
@@ -281,7 +300,12 @@ export function PatientPicker({ value, onChange, label = "Patient", error, autoF
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(list.length - 1, a + 1)); }
               if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
-              if (e.key === "Enter" && list[active]) { e.preventDefault(); onChange(list[active]); setQ(""); }
+              if (e.key === "Enter") {
+                if (list[active] && dq.trim() === q.trim() && !res.loading) { e.preventDefault(); pick(list[active]); }
+                else if (q.trim().length >= 2) { e.preventDefault(); pickWhenReady(q.trim()); }
+                else if (q.trim()) e.preventDefault();
+              }
+              if (e.key === "Escape" && q) { e.stopPropagation(); setQ(""); }
             }} />
         </div>
         {open && dq.trim().length >= 2 && (
@@ -289,13 +313,73 @@ export function PatientPicker({ value, onChange, label = "Patient", error, autoF
             {res.loading && <div className="loading" style={{ padding: 12 }}><span className="spinner" /></div>}
             {!res.loading && !list.length && <div className="small muted" style={{ padding: 12 }}>No matching patient. Register them first.</div>}
             {list.map((p, i) => (
-              <button key={p.id} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => { onChange(p); setQ(""); }}>
+              <button key={p.id} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p)}>
                 <div className="avatar">{initials(p.name)}</div>
                 <div style={{ minWidth: 0 }}><div className="strong truncate">{p.name}</div><div className="small muted">{p.patient_no} · {p.mobile}</div></div>
               </button>
             ))}
           </div>
         )}
+      </div>
+    </Field></div>
+  );
+}
+
+/**
+ * Type-to-search list that adds the chosen item and stays ready for the next one (e.g. treatments on a bill).
+ * Type a few letters, ↑/↓ to choose, Enter to add. Enter on an empty box moves to the next field.
+ */
+export function SearchAdd<T>({ items, label, placeholder, getKey, getLabel, getSub, getCode, getExtra, onAdd }: {
+  items: T[]; label?: string; placeholder?: string; getKey: (t: T) => string; getLabel: (t: T) => string; getSub?: (t: T) => ReactNode;
+  getCode?: (t: T) => string; getExtra?: (t: T) => string; onAdd: (t: T) => void;
+}) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const id = useId();
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Matches the name, the short code (RCT, CONS…), the first letters of the name (rct → Root Canal Treatment) and extra words (category).
+  const rank = (t: T): number => {
+    if (!words.length) return 1;
+    const name = getLabel(t).toLowerCase(), code = (getCode?.(t) ?? "").toLowerCase();
+    const initials = name.split(/[^a-z0-9]+/).filter(Boolean).map((w) => w[0]).join("");
+    const hay = `${name} ${code} ${(getExtra?.(t) ?? "").toLowerCase()}`;
+    const one = words.join(" ");
+    if (code && code === one.replace(/\s/g, "")) return 5;
+    if (name.startsWith(one)) return 4;
+    if (words.length === 1 && initials.startsWith(one)) return 3;
+    const flat = (x: string) => x.replace(/[^a-z0-9]+/g, "");
+    if (words.every((w) => hay.includes(w) || flat(hay).includes(flat(w)))) return name.split(/[^a-z0-9]+/).some((w) => w.startsWith(flat(words[0]))) ? 2 : 1;
+    return 0;
+  };
+  const list = items.map((t) => [t, rank(t)] as const).filter(([, r]) => r > 0)
+    .sort((a, b) => b[1] - a[1] || getLabel(a[0]).length - getLabel(b[0]).length).map(([t]) => t).slice(0, 50);
+  const add = (t: T) => { onAdd(t); setQ(""); setActive(0); setOpen(false); };
+  return (
+    <Field label={label} htmlFor={id}>
+      <div className="combo">
+        <div className="topbar-search" style={{ maxWidth: "none" }}>
+          <Search />
+          <input id={id} className="input" style={{ borderRadius: 8, paddingLeft: 36 }} placeholder={placeholder} value={q} autoComplete="off" enterKeyHint="enter" data-enter-hint-fixed
+            role="combobox" aria-expanded={open && list.length > 0} aria-controls={`${id}-list`}
+            onChange={(e) => { setQ(e.target.value); setOpen(true); setActive(0); }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setActive((a) => Math.min(list.length - 1, a + 1)); }
+              if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
+              if (e.key === "Escape" && (q || open)) { e.stopPropagation(); setQ(""); setOpen(false); }
+              if (e.key === "Enter" && (q.trim() || (open && active > 0))) { e.preventDefault(); if (list[active]) add(list[active]); }
+            }} />
+        </div>
+        {open && list.length > 0 && (
+          <div className="combo-list" id={`${id}-list`} role="listbox">
+            {list.map((t, i) => (
+              <button key={getKey(t)} type="button" role="option" aria-selected={i === active} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => add(t)} onMouseEnter={() => setActive(i)}>
+                <div style={{ minWidth: 0 }}><div className="strong truncate">{getLabel(t)}</div>{getSub && <div className="small muted">{getSub(t)}</div>}</div>
+              </button>
+            ))}
+          </div>
+        )}
+        {open && words.length > 0 && !list.length && <div className="combo-list"><div className="small muted" style={{ padding: 12 }}>Not in the price list. Use "Treatment not in the list".</div></div>}
       </div>
     </Field>
   );

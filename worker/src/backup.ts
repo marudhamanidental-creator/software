@@ -26,8 +26,12 @@ import { decryptBackup, encryptBackup, newId, randomToken, sha256Hex } from "./l
 import { all, first, getSetting, istDate, monthRange, nowIso } from "./lib/db";
 import { emailLayout, htmlEsc, queueEmail, deliverOutbox } from "./lib/email";
 import { buildZip, readZip, toCsv } from "./lib/files";
+import { needBucket } from "./lib/http";
 import { PdfDoc } from "./lib/pdf";
 import { addCaseSheet } from "./routes/documents";
+
+/** The backup bucket; throws a clear 503 when cloud backup storage (R2) is not set up. */
+const bucket = (env: Env) => needBucket(env.BACKUPS, "backups");
 
 export interface BackupSettings { dayOfMonth: number; hourUtc: number; keepFullBackups: number; keepSummaries: number; adminEmails: string[]; linkTtlHours: number; enabled: boolean }
 
@@ -128,6 +132,7 @@ async function summaryPdf(env: Env, period: string, clinic: Record<string, strin
 interface FileRec { path: string; key: string; bytes: number; encBytes: number; sha256: string; sha256Encrypted: string }
 
 export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual"; userId?: string | null; now?: Date }): Promise<{ id: string; status: string; error?: string }> {
+  if (!env.BACKUPS) return { id: "", status: "not_configured", error: "Cloud backup storage (R2) is not set up" };
   const now = opts.now ?? new Date();
   const running = await first(env.DB, "SELECT id FROM backups WHERE status IN ('running','verifying') AND started_at > ?", new Date(now.getTime() - 2 * 3600_000).toISOString());
   if (running) return { id: (running as any).id, status: "already_running" };
@@ -143,7 +148,7 @@ export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual
   const put = async (path: string, data: Uint8Array, plain = false) => {
     const key = `${prefix}${path}${plain ? "" : ".enc"}`;
     const body = plain ? data : await encryptBackup(data, env.BACKUP_ENCRYPTION_KEY, key);
-    await env.BACKUPS.put(key, body, { httpMetadata: { contentType: plain ? "application/json" : "application/octet-stream" }, customMetadata: { backup: id } });
+    await bucket(env).put(key, body, { httpMetadata: { contentType: plain ? "application/json" : "application/octet-stream" }, customMetadata: { backup: id } });
     const rec = { path, key, bytes: data.length, encBytes: body.length, sha256: await sha256Hex(data), sha256Encrypted: await sha256Hex(body) };
     files.push(rec);
     return rec;
@@ -197,7 +202,7 @@ export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual
       part = []; partSize = 0; partNo++;
     };
     for (const d of docs) {
-      const obj = await env.FILES.get(d.r2_key);
+      const obj = await needBucket(env.FILES, "documents").get(d.r2_key);
       if (!obj) { missing.push(d.r2_key); continue; }
       const data = new Uint8Array(await obj.arrayBuffer());
       if ((await sha256Hex(data)) !== d.sha256) throw new Error(`Document ${d.id} failed its checksum in primary storage`);
@@ -223,7 +228,7 @@ export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual
 
     // 8. Verify every object by reading it back.
     for (const f of files) {
-      const obj = await env.BACKUPS.get(f.key);
+      const obj = await bucket(env).get(f.key);
       if (!obj) throw new Error(`Verification: ${f.path} is missing in R2`);
       const body = new Uint8Array(await obj.arrayBuffer());
       if ((await sha256Hex(body)) !== f.sha256Encrypted) throw new Error(`Verification: ${f.path} ciphertext checksum mismatch`);
@@ -239,8 +244,8 @@ export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual
     }
     const manifestBytes = enc.encode(JSON.stringify(manifest, null, 2));
     const mkey = `${prefix}${BACKUP_FILES.manifest}`;
-    await env.BACKUPS.put(mkey, manifestBytes, { httpMetadata: { contentType: "application/json" } });
-    const mcheck = await env.BACKUPS.get(mkey);
+    await bucket(env).put(mkey, manifestBytes, { httpMetadata: { contentType: "application/json" } });
+    const mcheck = await bucket(env).get(mkey);
     if (!mcheck || (await sha256Hex(new Uint8Array(await mcheck.arrayBuffer()))) !== (await sha256Hex(manifestBytes))) throw new Error("Verification: manifest mismatch");
 
     const docsBytes = files.filter((f) => f.path.startsWith("DOCUMENTS/")).reduce((a, f) => a + f.encBytes, 0);
@@ -268,7 +273,7 @@ export async function runBackup(env: Env, opts: { trigger: "scheduled" | "manual
 
 async function writeLog(env: Env, period: string, id: string, data: unknown) {
   try {
-    await env.BACKUPS.put(`${BACKUP_ROOT}/BACKUP_LOGS/${period}_${id}.json`, JSON.stringify({ at: nowIso(), id, period, ...(data as object) }), { httpMetadata: { contentType: "application/json" } });
+    await bucket(env).put(`${BACKUP_ROOT}/BACKUP_LOGS/${period}_${id}.json`, JSON.stringify({ at: nowIso(), id, period, ...(data as object) }), { httpMetadata: { contentType: "application/json" } });
   } catch { /* logging must never mask the backup result */ }
 }
 
@@ -337,9 +342,9 @@ async function notifyFailure(env: Env, id: string, period: string, s: BackupSett
 async function deletePrefix(env: Env, prefix: string, keep: (key: string) => boolean): Promise<number> {
   let cursor: string | undefined, removed = 0;
   do {
-    const list = await env.BACKUPS.list({ prefix, cursor, limit: 500 });
+    const list = await bucket(env).list({ prefix, cursor, limit: 500 });
     const del = list.objects.filter((o) => !keep(o.key));
-    if (del.length) await env.BACKUPS.delete(del.map((o) => o.key));
+    if (del.length) await bucket(env).delete(del.map((o) => o.key));
     removed += del.reduce((a, o) => a + o.size, 0);
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
@@ -351,10 +356,10 @@ async function backupIntact(env: Env, b: { prefix: string; manifest: string | nu
   if (!b.manifest) return false;
   const m = JSON.parse(b.manifest) as { files: FileRec[] };
   for (const f of m.files) {
-    const h = await env.BACKUPS.head(f.key);
+    const h = await bucket(env).head(f.key);
     if (!h || h.size !== f.encBytes) return false;
   }
-  return !!(await env.BACKUPS.head(`${b.prefix}${BACKUP_FILES.manifest}`));
+  return !!(await bucket(env).head(`${b.prefix}${BACKUP_FILES.manifest}`));
 }
 
 /**
@@ -363,6 +368,7 @@ async function backupIntact(env: Env, b: { prefix: string; manifest: string | nu
  * Nothing is deleted unless all kept newer backups are confirmed intact in R2.
  */
 export async function applyRetention(env: Env, s: BackupSettings): Promise<{ deleted: string[]; summariesPruned: number; skipped?: string }> {
+  if (!env.BACKUPS) return { deleted: [], summariesPruned: 0, skipped: "Cloud backup storage is not set up, so there is nothing to clean up." };
   const rows = await all<any>(env.DB, "SELECT id, period, status, verified, prefix, manifest FROM backups WHERE status IN ('success','deleted') ORDER BY period DESC, started_at DESC");
   const plan = planRetention(rows.filter((r) => r.status === "success").map((r) => ({ id: r.id, period: r.period, status: r.status, verified: !!r.verified })), s.keepFullBackups ?? 3);
   if (plan.deletable.length) {
@@ -404,12 +410,12 @@ export async function applyRetention(env: Env, s: BackupSettings): Promise<{ del
 export async function testRestore(env: Env, backupId: string): Promise<{ ok: boolean; details: Record<string, unknown> }> {
   const b = await first<any>(env.DB, "SELECT * FROM backups WHERE id = ?", backupId);
   if (!b || b.status !== "success") throw new Error("Only successful backups can be restore-tested");
-  const obj = await env.BACKUPS.get(`${b.prefix}${BACKUP_FILES.manifest}`);
+  const obj = await bucket(env).get(`${b.prefix}${BACKUP_FILES.manifest}`);
   if (!obj) throw new Error("Manifest missing");
   const manifest = JSON.parse(await obj.text()) as { files: FileRec[]; tableCounts: Record<string, number>; financialTotals: Record<string, number>; documents: { sha256: string; entry: string; part: string }[] };
   const details: Record<string, unknown> = {};
   const read = async (f: FileRec) => {
-    const o = await env.BACKUPS.get(f.key);
+    const o = await bucket(env).get(f.key);
     if (!o) throw new Error(`${f.path} missing`);
     const plain = await decryptBackup(new Uint8Array(await o.arrayBuffer()), env.BACKUP_ENCRYPTION_KEY, f.key);
     if ((await sha256Hex(plain)) !== f.sha256) throw new Error(`${f.path} checksum mismatch`);
@@ -460,6 +466,7 @@ export async function testRestore(env: Env, backupId: string): Promise<{ ok: boo
 
 /** Called hourly: runs the scheduled monthly backup when due and not yet done for the period. */
 export async function maybeRunScheduledBackup(env: Env, now = new Date()): Promise<string | null> {
+  if (!env.BACKUPS) return null; // no cloud storage yet: monthly backup is off, nothing is recorded as failed
   const s = await getSetting<BackupSettings>(env, "backup");
   if (!s.enabled) return null;
   if (now.getUTCDate() < (s.dayOfMonth ?? 1)) return null;

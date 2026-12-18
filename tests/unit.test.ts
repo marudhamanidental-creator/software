@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountInWords, applyBp, computeInvoice, formatINR, invoiceBalance, invoicePaymentStatus, rupeesToPaise } from "../shared/money";
+import { amountInWords, applyBp, computeInvoice, formatINR, invoiceBalance, invoicePaymentStatus, rupeesToPaise, splitGst, taxInGross } from "../shared/money";
 import { ALL_PERMANENT, ALL_PRIMARY, backupPrefix, backupPeriod, can, planRetention, sanitizeCaseSheet, sanitizeChartTeeth, toothName } from "../shared/domain";
 import { buildZip, crc32, readZip, sniffMime, toCsv, toXlsx } from "../worker/src/lib/files";
 import { PdfDoc, wrap } from "../worker/src/lib/pdf";
@@ -38,6 +38,19 @@ describe("money", () => {
     expect(() => computeInvoice([{ qty: 1, unitPricePaise: 100 }], 101, false)).toThrow();
     expect(() => computeInvoice([{ qty: 0, unitPricePaise: 100 }], 0, false)).toThrow();
     expect(() => computeInvoice([{ qty: 1, unitPricePaise: 1.5 }], 0, false)).toThrow();
+  });
+  it("GST inclusive prices: tax carved out of the fee, total unchanged, CGST + SGST add up", () => {
+    expect(taxInGross(118000, 1800)).toBe(18000); // ₹1,180 incl. 18% = ₹1,000 + ₹180
+    expect(taxInGross(500000, 1800)).toBe(76271); // ₹5,000 -> taxable ₹4,237.29
+    expect(taxInGross(500000, 0)).toBe(0);
+    const t = computeInvoice([{ qty: 1, unitPricePaise: 500000, taxBp: 1800 }, { qty: 2, unitPricePaise: 30000, taxBp: 0 }], 0, true, true);
+    expect(t.totalPaise).toBe(560000); // patient pays exactly the listed fees
+    expect(t.taxPaise).toBe(76271);
+    expect(t.lines[0].taxablePaise + t.lines[0].taxPaise).toBe(500000);
+    expect(t.lines[1].taxablePaise).toBe(60000);
+    const off = computeInvoice([{ qty: 1, unitPricePaise: 500000, taxBp: 1800 }], 0, false, true);
+    expect(off.taxPaise).toBe(0); // GST switched off in settings
+    for (const tax of [0, 1, 76271, 18000]) { const g = splitGst(tax); expect(g.cgst + g.sgst).toBe(tax); expect(g.sgst - g.cgst).toBeLessThanOrEqual(1); }
   });
   it("calculates balances and statuses", () => {
     const b = { totalPaise: 500000, paidPaise: 300000, refundedPaise: 0, creditedPaise: 0 };

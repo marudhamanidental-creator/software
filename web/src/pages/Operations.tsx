@@ -5,7 +5,9 @@ import { api } from "../lib/api";
 import { useAuth, useErrorHandler, useToast } from "../lib/app";
 import { fmtDate, inr } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
-import { Async, Badge, Button, Card, clearDoctorCache, DataTable, Empty, Input, Modal, MoneyInput, PageHeader, Select, type Doctor } from "../components/ui";
+import { Alert, Async, Badge, Button, Card, clearDoctorCache, DataTable, Empty, Input, Modal, MoneyInput, PageHeader, Select, useConfirm, type Doctor } from "../components/ui";
+
+const GST_RATES = [0, 500, 1200, 1800, 2800];
 
 const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]] as const;
 
@@ -114,6 +116,16 @@ export function CataloguePage() {
   const toast = useToast();
   const onErr = useErrorHandler();
   const q = useApi<{ items: any[] }>("/api/catalogue");
+  const st = useApi<{ settings: { billing?: { taxEnabled?: boolean; defaultGstBp?: number } } }>("/api/settings");
+  const defaultBp = st.data?.settings.billing?.defaultGstBp ?? 1800;
+  const confirm = useConfirm();
+  const [allBp, setAllBp] = useState(1800);
+  const [setAll, allBusy] = useAction(async () => {
+    const n = (q.data?.items ?? []).filter((i) => i.tax_bp !== allBp).length;
+    if (!n) { toast(`All treatments are already at ${allBp ? `${allBp / 100}%` : "0% (exempt)"}`, "info"); return; }
+    if (!(await confirm({ title: `Set GST to ${allBp ? `${allBp / 100}%` : "0% (exempt)"} on all treatments?`, body: `${n} treatment${n === 1 ? "" : "s"} will change. Bills already made keep their GST. New bills use the new rate. You can still change any single treatment afterwards.` }))) return;
+    try { const r = await api.put<{ changed: number }>("/api/catalogue-gst", { taxBp: allBp }); toast(`GST updated on ${r.changed} treatment${r.changed === 1 ? "" : "s"}`, "success"); q.reload(); } catch (e) { onErr(e); }
+  });
   const [edit, setEdit] = useState<any | null>(null);
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("");
@@ -124,15 +136,22 @@ export function CataloguePage() {
   const rows = (q.data?.items ?? []).filter((i) => !filter || i.category === filter);
   return (
     <>
-      <PageHeader title="Treatment catalogue" subtitle="Standard treatments and prices used in plans and bills. Price changes apply to new bills only."
-        actions={can("catalogue.write") && <Button variant="primary" icon={<Plus />} onClick={() => { setErrs({}); setEdit({ active: 1, category: "Consultation", price_paise: 0, tax_bp: 0 }); }}>Add treatment</Button>} />
+      <PageHeader title="Treatment Price List" subtitle="Treatments, fees and GST rates used on bills. Changes apply to new bills only."
+        actions={can("catalogue.write") && <Button variant="primary" icon={<Plus />} onClick={() => { setErrs({}); setEdit({ active: 1, category: "Consultation", price_paise: 0, tax_bp: defaultBp }); }}>Add treatment</Button>} />
       <Card flush>
-        <div className="filters"><Select label="Category" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="All categories" options={TREATMENT_CATEGORIES.map((c) => ({ value: c, label: c }))} /></div>
+        <div className="filters">
+          <Select label="Category" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="All categories" options={TREATMENT_CATEGORIES.map((c) => ({ value: c, label: c }))} />
+          {can("catalogue.write") && <>
+            <Select label="GST for all treatments" value={String(allBp)} onChange={(e) => setAllBp(Number(e.target.value))} options={GST_RATES.map((bp) => ({ value: String(bp), label: bp ? `${bp / 100}%` : "0% (exempt)" }))} />
+            <div className="field" style={{ alignSelf: "flex-end" }}><Button busy={allBusy} onClick={setAll}>Apply to all</Button></div>
+          </>}
+        </div>
+        {st.data && !st.data.settings.billing?.taxEnabled && <div className="card-body" style={{ paddingTop: 0 }}><Alert tone="info">GST is switched off in Settings → Billing, so these rates are not charged yet.</Alert></div>}
         <Async q={q}>{() => <DataTable rows={rows} rowKey={(i) => i.id} onRowClick={can("catalogue.write") ? (i) => { setErrs({}); setEdit(i); } : undefined} empty={<Empty title="No treatments" />} columns={[
           { key: "n", label: "Treatment", primary: true, render: (i) => <><div className="cell-main">{i.name}</div><div className="cell-sub">{i.code}</div></> },
           { key: "c", label: "Category", render: (i) => i.category },
           { key: "p", label: "Price", className: "right num", render: (i) => inr(i.price_paise) },
-          { key: "t", label: "Tax", render: (i) => `${(i.tax_bp / 100).toFixed(i.tax_bp % 100 ? 2 : 0)}%`, hideMobile: true },
+          { key: "t", label: "GST", render: (i) => i.tax_bp ? `${(i.tax_bp / 100).toFixed(i.tax_bp % 100 ? 2 : 0)}%` : "0% (exempt)" },
           { key: "a", label: "Status", render: (i) => <Badge tone={i.active ? "ok" : ""}>{i.active ? "Active" : "Hidden"}</Badge> },
         ]} />}</Async>
       </Card>
@@ -142,7 +161,7 @@ export function CataloguePage() {
           <Select label="Category" value={edit.category} onChange={(e) => setEdit({ ...edit, category: e.target.value })} options={TREATMENT_CATEGORIES.map((c) => ({ value: c, label: c }))} />
           <Input wrapClass="full" label="Name" value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} error={errs.name} maxLength={120} />
           <MoneyInput label="Price" valuePaise={edit.price_paise ?? 0} onChange={(v) => setEdit({ ...edit, price_paise: v })} error={errs.pricePaise} />
-          <Input label="Tax %" inputMode="decimal" value={edit.taxPct ?? String((edit.tax_bp ?? 0) / 100)} onChange={(e) => setEdit({ ...edit, taxPct: e.target.value.replace(/[^\d.]/g, "") })} help="Applied only if tax is enabled in Settings" error={errs.taxBp} />
+          <Select label="GST" value={String(Math.round(Number(edit.taxPct ?? (edit.tax_bp ?? 0) / 100) * 100))} onChange={(e) => setEdit({ ...edit, taxPct: String(Number(e.target.value) / 100) })} options={[...new Set([...GST_RATES, edit.tax_bp ?? 0])].sort((a, b) => a - b).map((bp) => ({ value: String(bp), label: bp ? `${bp / 100}%` : "0% (exempt)" }))} help="Used only when GST is on in Settings → Billing." error={errs.taxBp} />
           <label className="check"><input type="checkbox" checked={edit.active === undefined || !!edit.active} onChange={(e) => setEdit({ ...edit, active: e.target.checked ? 1 : 0 })} />Active (shown when billing)</label>
         </div>}
       </Modal>

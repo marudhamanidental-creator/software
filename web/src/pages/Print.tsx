@@ -1,4 +1,5 @@
 import { Printer, RotateCcw, TestTube } from "lucide-react";
+import { closePrintPage, openPrintPage } from "../lib/pwa";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PAYMENT_METHOD_LABELS } from "../../../shared/domain";
@@ -29,7 +30,7 @@ export async function logPrint(o: { docType: string; docId: string; docLabel: st
 
 /** Opens the print view for a receipt in a new tab (auto-prints there). */
 export function openReceipt(paymentId: string, opts: { paper?: string; auto?: boolean } = {}) {
-  window.open(`/print/receipt/${paymentId}${qs({ paper: opts.paper, auto: opts.auto ? 1 : undefined })}`, "_blank", "noopener");
+  openPrintPage(`/print/receipt/${paymentId}${qs({ paper: opts.paper, auto: opts.auto ? 1 : undefined })}`);
 }
 
 function PrintShell({ paper, children, onPrinted, auto, label }: { paper: "80mm" | "58mm" | "A4"; children: React.ReactNode; onPrinted: () => void; auto: boolean; label: string }) {
@@ -54,7 +55,7 @@ function PrintShell({ paper, children, onPrinted, auto, label }: { paper: "80mm"
         .print-toolbar { position: sticky; top: 0; display: flex; gap: 8px; justify-content: center; padding: 10px; background: var(--ivory); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
         @media print { .print-toolbar { display: none; } body { background: #fff; } .print-page { margin: 0; box-shadow: none; width: auto; } }
       `}</style>
-      <div className="print-toolbar"><Button variant="primary" icon={<Printer />} onClick={print}>Print</Button><Button onClick={() => window.close()}>Close</Button><span className="small muted" style={{ alignSelf: "center" }}>Paper: {paper}. Choose the {paper === "A4" ? "A4" : "thermal receipt"} printer in the print dialog.</span></div>
+      <div className="print-toolbar"><Button data-enter-submit variant="primary" icon={<Printer />} onClick={print}>Print</Button><Button onClick={closePrintPage}>Close</Button><span className="small muted" style={{ alignSelf: "center" }}>Paper: {paper}. Choose the {paper === "A4" ? "A4" : "thermal receipt"} printer in the print dialog.</span></div>
       <div className="print-page">{children}</div>
     </>
   );
@@ -190,7 +191,7 @@ export function PrintCentrePage() {
     const path = reprintPath(j.doc_type, j.doc_id, j.paper);
     if (!path) return toast("This document type cannot be reprinted from here", "error");
     if (path.startsWith("/api/")) { await logPrint({ docType: j.doc_type, docId: j.doc_id, docLabel: j.doc_label, paper: j.paper }); openFile(path).catch(onErr); }
-    else window.open(path, "_blank", "noopener");
+    else openPrintPage(path);
     setTimeout(jobs.reload, 800);
   };
   return (
@@ -214,9 +215,9 @@ export function PrintCentrePage() {
             <div className="stack-sm">
               <p className="small muted">Print a test page to check alignment and paper width on each printer.</p>
               <div className="row">
-                <Button size="sm" icon={<TestTube />} onClick={() => window.open("/print/test?paper=80mm", "_blank", "noopener")}>80 mm</Button>
-                <Button size="sm" icon={<TestTube />} onClick={() => window.open("/print/test?paper=58mm", "_blank", "noopener")}>58 mm</Button>
-                <Button size="sm" icon={<TestTube />} onClick={() => window.open("/print/test?paper=A4", "_blank", "noopener")}>A4</Button>
+                <Button size="sm" icon={<TestTube />} onClick={() => openPrintPage("/print/test?paper=80mm")}>80 mm</Button>
+                <Button size="sm" icon={<TestTube />} onClick={() => openPrintPage("/print/test?paper=58mm")}>58 mm</Button>
+                <Button size="sm" icon={<TestTube />} onClick={() => openPrintPage("/print/test?paper=A4")}>A4</Button>
               </div>
             </div>
           </Card>

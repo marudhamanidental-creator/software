@@ -3,7 +3,7 @@ import { ATTACHMENT_KINDS, can } from "../../../shared/domain";
 import { newId, sha256Hex } from "../lib/crypto";
 import { all, auditStmt, bumpCounter, counterExpr, DATE_RE, first, getSetting, istToday, likeEscape, normMobile, normName, nowIso, runBatch } from "../lib/db";
 import { sniffMime } from "../lib/files";
-import { badRequest, conflict, fileResponse, forbidden, HttpError, json, notFound, qint, qp, readJson, type Ctx, type Router } from "../lib/http";
+import { badRequest, conflict, fileResponse, forbidden, HttpError, json, needBucket, notFound, qint, qp, readJson, type Ctx, type Router } from "../lib/http";
 import { storageStatus } from "./system";
 import { assertClinicalAccess } from "./clinical";
 
@@ -190,6 +190,8 @@ export function registerPatients(r: Router) {
     const parts: string[] = [
       `SELECT 'appointment' AS type, id, appt_no AS ref, date || 'T' || start_time AS at, status AS status, reason AS summary FROM appointments WHERE patient_id = ?1`,
       `SELECT 'visit', id, visit_no, visit_date, status, purpose FROM visits WHERE patient_id = ?1`,
+      // Handwritten prescriptions and paper case sheets: the print itself is the record that one was issued.
+      `SELECT j.doc_type || '_printed', j.id, CASE j.is_reprint WHEN 1 THEN 'Reprint' ELSE '' END, j.printed_at, 'printed', 'Printed by ' || COALESCE(u.full_name, '') FROM print_jobs j LEFT JOIN users u ON u.id = j.printed_by WHERE j.doc_id = ?1 AND j.doc_type IN ('prescription', 'case_sheet')`,
     ];
     if (clinical) parts.push(
       `SELECT 'case_sheet', id, case_no, sheet_date, status, json_extract(data, '$.complaint.main') FROM case_sheets WHERE patient_id = ?1`,
@@ -257,8 +259,9 @@ export function registerPatients(r: Router) {
     const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf" }[mime]!;
     const key = `patients/${c.params.id}/${sha}.${ext}`;
     // Re-use an identical object already stored for this patient (no second copy is written).
-    if (!(await c.env.FILES.head(key))) {
-      await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: mime }, customMetadata: { patient: c.params.id, sha256: sha }, sha256: sha });
+    const files = needBucket(c.env.FILES, "documents");
+    if (!(await files.head(key))) {
+      await files.put(key, bytes, { httpMetadata: { contentType: mime }, customMetadata: { patient: c.params.id, sha256: sha }, sha256: sha });
     }
     const id = newId("att");
     const safeName = String((file as File).name || `document.${ext}`).replace(/[^\w.\- ]+/g, "_").slice(0, 120);
@@ -275,7 +278,7 @@ export function registerPatients(r: Router) {
     if (!a) throw notFound("Document");
     if (a.kind !== "consent" && !can(c.user.role, "clinical.view")) throw forbidden();
     await assertClinicalAccess(c, a.patient_id);
-    const obj = await c.env.FILES.get(a.r2_key);
+    const obj = await needBucket(c.env.FILES, "documents").get(a.r2_key);
     if (!obj) throw notFound("Stored file");
     await auditStmt(c, "attachment_viewed", "attachment", a.id).run();
     return fileResponse(obj.body, a.mime, a.filename, qp(c.url, "inline") === "1");

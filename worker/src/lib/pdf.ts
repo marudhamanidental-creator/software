@@ -110,11 +110,12 @@ export class PdfDoc {
   }
 
   heading(s: string, size = 11) {
-    this.ensure(size + 16);
-    this.y -= 6;
+    // The band sits wholly below the current position (with a gap), so it never covers the line above it.
+    this.ensure(size + 34);
+    this.y -= size + 12;
     this.rect(this.margin, this.y - 4, this.contentWidth, size + 8, [0.937, 0.922, 0.886]);
     this.text(s, this.margin + 6, this.y, size, true);
-    this.y -= size + 10;
+    this.y -= 10;
   }
 
   title(s: string, size = 16) {

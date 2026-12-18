@@ -347,7 +347,7 @@ function AddendumModal({ open, onClose, caseSheetId, onSaved }: { open: boolean;
       <div className="stack">
         <Select label="Type" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} options={[{ value: "addendum", label: "Addendum (additional information)" }, ...(isSigner ? [{ value: "correction", label: "Correction (dentist only, reason required)" }] : [])]} />
         <Select label="Section" value={f.section} onChange={(e) => setF({ ...f, section: e.target.value })} placeholder="General" options={Object.values(CASE_SECTION_LABELS).map((s) => ({ value: s, label: s }))} />
-        <TextArea label="Text" rows={4} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} maxLength={5000} autoFocus />
+        <TextArea data-enter="newline" label="Text" rows={4} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} maxLength={5000} autoFocus />
         {f.kind === "correction" && <TextArea label="Reason for correction" rows={2} value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} maxLength={500} />}
       </div>
     </Modal>

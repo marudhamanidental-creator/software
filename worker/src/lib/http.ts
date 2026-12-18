@@ -143,3 +143,11 @@ export function qint(url: URL, key: string, fallback: number, min = 0, max = 10_
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
+
+/** Returns the R2 bucket, or a clear 503 when cloud file storage is not set up yet (e.g. Cloudflare free plan without R2). */
+export function needBucket(bucket: R2Bucket | undefined, what: "documents" | "backups"): R2Bucket {
+  if (bucket) return bucket;
+  throw new HttpError(503, what === "documents"
+    ? "Document storage is not set up yet. Patient records, prescriptions and bills work normally; uploading files needs Cloudflare R2 (see README → File storage)."
+    : "Cloud backup storage is not set up yet. Use \"Download backup to this computer\" instead, or set up Cloudflare R2 (see README → File storage).");
+}

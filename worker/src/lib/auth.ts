@@ -59,12 +59,15 @@ export async function loadSession(req: Request, env: Env): Promise<SessionUser |
   const token = readCookie(req, cookieName(env));
   if (!token || token.length < 20 || token.length > 100) return null;
   const tokenHash = await sha256Hex(token);
-  const row = await env.DB.prepare(
-    `SELECT s.token_hash, s.csrf_token, s.last_seen_at, s.expires_at, u.id, u.username, u.full_name, u.email, u.role, u.doctor_id, u.must_change_password, u.active
-     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-  ).bind(tokenHash).first<Record<string, string | number | null>>();
+  // Session and security settings are read together (one wait instead of two on every request).
+  const [row, s] = await Promise.all([
+    env.DB.prepare(
+      `SELECT s.token_hash, s.csrf_token, s.last_seen_at, s.expires_at, u.id, u.username, u.full_name, u.email, u.role, u.doctor_id, u.must_change_password, u.active
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+    ).bind(tokenHash).first<Record<string, string | number | null>>(),
+    securitySettings(env),
+  ]);
   if (!row) return null;
-  const s = await securitySettings(env);
   const now = Date.now();
   const idleExpired = now - Date.parse(String(row.last_seen_at)) > s.sessionIdleMinutes * 60_000;
   if (!row.active || idleExpired || now > Date.parse(String(row.expires_at))) {

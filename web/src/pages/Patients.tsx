@@ -1,4 +1,5 @@
-import { Archive, CalendarPlus, ClipboardList, Download, Eye, FileText, Pencil, Printer, Receipt, Search, Smile, Upload, UserPlus } from "lucide-react";
+import { Archive, CalendarPlus, ClipboardList, Download, Eye, FileText, Pencil, Pill, Printer, Receipt, Search, Smile, Upload, UserPlus } from "lucide-react";
+import { openPrintPage } from "../lib/pwa";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ATTACHMENT_KIND_LABELS, ATTACHMENT_KINDS, type AttachmentKind } from "../../../shared/domain";
@@ -182,7 +183,7 @@ function Thumb({ id, mime }: { id: string; mime: string }) {
 }
 
 export function AttachmentsPanel({ patientId, entityType = "", entityId = "", defaultKind = "xray" }: { patientId: string; entityType?: string; entityId?: string; defaultKind?: AttachmentKind }) {
-  const { can } = useAuth();
+  const { can, storage } = useAuth();
   const toast = useToast();
   const onErr = useErrorHandler();
   const confirm = useConfirm();
@@ -213,7 +214,12 @@ export function AttachmentsPanel({ patientId, entityType = "", entityId = "", de
   const list = (q.data?.attachments ?? []).filter((a) => (showArchived ? a.archived : !a.archived) && (!entityId || a.entity_id === entityId));
   return (
     <div className="stack">
-      {can("attachments.upload") && (
+      {can("attachments.upload") && !storage.documents && (
+        <Alert tone="info" title="Document upload is not switched on yet">
+          X-rays, photos and scanned files need cloud file storage, which is not set up on this system yet. Everything else (patients, case sheets, prescriptions, bills, reports) works normally.
+        </Alert>
+      )}
+      {can("attachments.upload") && storage.documents && (
         <Card>
           <div className="form-grid">
             <Select label="Document type" value={clinical ? kind : "consent"} disabled={!clinical} onChange={(e) => setKind(e.target.value as AttachmentKind)} options={ATTACHMENT_KINDS.map((k) => ({ value: k, label: ATTACHMENT_KIND_LABELS[k] }))} />
@@ -342,10 +348,8 @@ export function DentalHistoryPanel({ patientId }: { patientId: string }) {
 }
 
 // ─────────── Timeline ───────────
-const TL_LINK: Record<string, (id: string) => string> = {
-  case_sheet: (id) => `/case-sheets/${id}`, dental_chart: (id) => `/dental-charts/${id}`, consultation: (id) => `/consultations/${id}`, treatment_plan: (id) => `/treatment-plans/${id}`,
-  prescription: (id) => `/prescriptions/${id}`, referral: (id) => `/referrals/${id}`, invoice: (id) => `/invoices/${id}`, payment: (id) => `/payments/${id}`,
-};
+const TL_LINK: Record<string, (id: string) => string> = { invoice: (id) => `/bills/${id}` };
+const TL_LABEL: Record<string, string> = { invoice: "Bill", payment: "Payment", prescription_printed: "Prescription printed", case_sheet_printed: "Case sheet printed" };
 const MONEY_TYPES = new Set(["invoice", "payment", "refund"]);
 export function Timeline({ patientId }: { patientId: string }) {
   const q = useApi<{ events: any[] }>(`/api/patients/${patientId}/timeline`);
@@ -357,18 +361,18 @@ export function Timeline({ patientId }: { patientId: string }) {
           <span className={`dot ${MONEY_TYPES.has(e.type) ? "fin" : ""}`} />
           <div className="row-between">
             <div style={{ minWidth: 0 }}>
-              <div className="strong">{titleCase(e.type)} {e.ref && <span className="muted" style={{ fontWeight: 400 }}>· {e.ref}</span>}</div>
+              <div className="strong">{TL_LABEL[e.type] ?? titleCase(e.type)} {e.ref && <span className="muted" style={{ fontWeight: 400 }}>· {e.ref}</span>}</div>
               <div className="small muted truncate">{MONEY_TYPES.has(e.type) ? inr(Number(e.summary)) : e.summary || ""}</div>
             </div>
             <div className="row">
-              <span className="small muted nowrap">{fmtDate(String(e.at).slice(0, 10))}</span>
-              {e.status && <StatusBadge status={e.status} />}
+              <span className="small muted nowrap">{e.type.endsWith("_printed") ? fmtDateTime(e.at) : fmtDate(String(e.at).slice(0, 10))}</span>
+              {e.status && e.status !== "printed" && <StatusBadge status={e.status} />}
               {TL_LINK[e.type] && <Button size="xs" onClick={() => nav(TL_LINK[e.type](e.id))}>Open</Button>}
             </div>
           </div>
         </li>))}
       </ul>
-    ) : <Empty title="No history yet">Appointments, visits, clinical records and bills will appear here in date order.</Empty>}</Async>
+    ) : <Empty title="No history yet">Printed prescriptions and case sheets, bills and payments appear here, newest first.</Empty>}</Async>
   );
 }
 
@@ -379,23 +383,20 @@ function RecordList({ path, render, empty, onOpen }: { path: string; render: (x:
 }
 
 // ─────────── Profile ───────────
-type Tab = "overview" | "timeline" | "clinical" | "history" | "documents" | "billing" | "appointments";
+type Tab = "overview" | "billing" | "timeline";
 export function PatientProfilePage() {
   const { id = "" } = useParams();
   const [sp, setSp] = useSearchParams();
   const { can } = useAuth();
   const nav = useNavigate();
-  const onErr = useErrorHandler();
-  const q = useApi<{ patient: Patient; finance: any; medical: any; dental: any }>(`/api/patients/${id}`);
-  const tab = (sp.get("tab") as Tab) || "overview";
+  const q = useApi<{ patient: Patient; finance: any }>(`/api/patients/${id}`);
+  const raw = sp.get("tab") as Tab;
+  const tab: Tab = raw === "billing" || raw === "timeline" ? raw : "overview";
   const setTab = (t: Tab) => setSp({ tab: t }, { replace: true });
-  const clinical = can("clinical.view");
   const bills = useApi<{ invoices: any[] }>(can("billing.view") && tab === "billing" ? `/api/invoices${qs({ patientId: id, limit: 100 })}` : null);
-  const appts = useApi<{ appointments: any[] }>(tab === "appointments" ? `/api/appointments${qs({ patientId: id })}` : null);
-  const [newChart, setNewChart] = useState(false);
-  const newCaseSheet = async () => { nav(`/case-sheets/new?patient=${id}`); };
+  const open = (path: string) => openPrintPage(path);
   return (
-    <Async q={q}>{({ patient: p, finance: f, medical }) => (
+    <Async q={q}>{({ patient: p, finance: f }) => (
       <>
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="card-body">
@@ -404,29 +405,25 @@ export function PatientProfilePage() {
               <div style={{ flex: 1, minWidth: 200 }}>
                 <h1 style={{ fontSize: 22, margin: 0 }}>{p.name}</h1>
                 <div className="small muted">{p.patient_no} · {ageOf(p)} · {genderLabel(p.gender)}{p.blood_group ? ` · ${p.blood_group}` : ""} · {p.mobile}</div>
-                {medical?.allergies && <div style={{ marginTop: 6 }}><Badge tone="danger">Allergy: {medical.allergies.slice(0, 80)}</Badge></div>}
               </div>
               <div className="page-actions">
-                {can("appointments.write") && <Button size="sm" icon={<CalendarPlus />} onClick={() => nav(`/appointments?new=1&patient=${p.id}`)}>Book</Button>}
-                {can("clinical.write") && <Button size="sm" icon={<ClipboardList />} onClick={newCaseSheet}>New case sheet</Button>}
+                <Button size="sm" icon={<Pill />} onClick={() => open(`/print/prescription/${p.id}?auto=1`)}>Prescription</Button>
+                <Button size="sm" icon={<ClipboardList />} onClick={() => nav(`/case-sheet?patient=${p.id}`)}>Case sheet</Button>
                 {can("billing.write") && <Button size="sm" variant="primary" icon={<Receipt />} onClick={() => nav(`/billing?patient=${p.id}`)}>Bill</Button>}
                 {can("patients.write") && <Button size="sm" icon={<Pencil />} aria-label="Edit details" onClick={() => nav(`/patients/${p.id}/edit`)} />}
-                {clinical && <Button size="sm" icon={<Printer />} aria-label="Patient summary PDF" title="Patient summary PDF" onClick={() => openFile(`/api/documents/patient-summary/${p.id}.pdf`).catch(onErr)} />}
               </div>
             </div>
           </div>
         </div>
         <Tabs value={tab} onChange={setTab} tabs={[
-          { value: "overview", label: "Overview" }, { value: "timeline", label: "Case file" },
-          { value: "clinical", label: "Clinical records", hidden: !clinical }, { value: "history", label: "Medical & dental history", hidden: !clinical },
-          { value: "documents", label: "X-rays & documents" }, { value: "billing", label: "Billing", hidden: !can("billing.view") }, { value: "appointments", label: "Appointments" },
+          { value: "overview", label: "Details" }, { value: "billing", label: "Bills & payments", hidden: !can("billing.view") }, { value: "timeline", label: "History" },
         ]} />
         <div style={{ marginTop: 18 }}>
           {tab === "overview" && (
             <div className="split">
               <Card title="Details">
                 <dl className="kv">
-                  <div><dt>Patient ID</dt><dd>{p.patient_no}</dd></div>
+                  <div><dt>OPD Reg No</dt><dd>{p.patient_no}</dd></div>
                   <div><dt>Date of birth</dt><dd>{p.dob ? fmtDate(p.dob) : "—"}</dd></div>
                   <div><dt>Mobile</dt><dd><a href={`tel:${p.mobile}`}>{p.mobile}</a></dd></div>
                   <div><dt>Email</dt><dd>{p.email || "—"}</dd></div>
@@ -434,71 +431,32 @@ export function PatientProfilePage() {
                   <div><dt>Emergency contact</dt><dd>{p.emergency_name ? `${p.emergency_name} · ${p.emergency_phone}` : "—"}</dd></div>
                   <div><dt>Registered</dt><dd>{fmtDateTime(p.registered_at)}</dd></div>
                 </dl>
-                {p.notes && <><hr className="divider" /><div className="small muted">Front-desk notes</div><div className="pre">{p.notes}</div></>}
+                {p.notes && <><hr className="divider" /><div className="small muted">Notes</div><div className="pre">{p.notes}</div></>}
               </Card>
-              <div className="stack">
-                {can("billing.view") && (
-                  <Card title="Account">
-                    <div className="totals">
-                      <div className="t-row"><span>Billed</span><span>{inr(f.billedPaise - f.creditedPaise)}</span></div>
-                      <div className="t-row"><span>Paid (net of refunds)</span><span>{inr(f.paidPaise - f.refundedPaise)}</span></div>
-                      <div className="t-row grand"><span>Outstanding</span><span style={{ color: f.outstandingPaise > 0 ? "var(--danger)" : undefined }}>{inr(f.outstandingPaise)}</span></div>
-                      {f.advanceBalancePaise > 0 && <div className="t-row"><span>Advance available</span><span>{inr(f.advanceBalancePaise)}</span></div>}
-                    </div>
-                  </Card>
-                )}
-                {clinical && <Card title="Latest clinical"><Timeline patientId={p.id} /></Card>}
-              </div>
+              {can("billing.view") && (
+                <Card title="Account">
+                  <div className="totals">
+                    <div className="t-row"><span>Total billed</span><span>{inr(f.billedPaise - f.creditedPaise)}</span></div>
+                    <div className="t-row"><span>Total paid</span><span>{inr(f.paidPaise - f.refundedPaise)}</span></div>
+                    <div className="t-row grand"><span>Balance</span><span style={{ color: f.outstandingPaise > 0 ? "var(--danger)" : undefined }}>{inr(f.outstandingPaise)}</span></div>
+                  </div>
+                </Card>
+              )}
             </div>
           )}
           {tab === "timeline" && <Card><Timeline patientId={p.id} /></Card>}
-          {tab === "clinical" && clinical && (
-            <div className="grid grid-2">
-              <Card title="Case sheets" flush actions={can("clinical.write") && <Button size="sm" onClick={newCaseSheet}>New</Button>}>
-                <RecordList path={`/api/case-sheets${qs({ patientId: p.id })}`} empty="No case sheets" onOpen={(x) => nav(`/case-sheets/${x.id}`)} render={(x) => <><div className="grow"><div className="strong">{x.case_no}</div><div className="small muted">{fmtDate(x.sheet_date)} · {x.doctor_name}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-              <Card title="Dental charts" flush actions={can("clinical.write") && <Button size="sm" icon={<Smile />} onClick={() => setNewChart(true)}>New</Button>}>
-                <RecordList path={`/api/dental-charts${qs({ patientId: p.id })}`} empty="No dental charts" onOpen={(x) => nav(`/dental-charts/${x.id}`)} render={(x) => <><div className="grow"><div className="strong">{titleCase(x.dentition)} dentition</div><div className="small muted">{fmtDate(x.created_at)}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-              <Card title="Consultations" flush actions={can("clinical.write") && <Button size="sm" onClick={() => nav(`/consultations/new?patient=${p.id}`)}>New</Button>}>
-                <RecordList path={`/api/consultations${qs({ patientId: p.id })}`} empty="No consultations" onOpen={(x) => nav(`/consultations/${x.id}`)} render={(x) => <><div className="grow"><div className="strong truncate">{x.diagnosis || x.complaint || "Consultation"}</div><div className="small muted">{fmtDate(x.consult_date)} · {x.doctor_name}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-              <Card title="Treatment plans" flush actions={can("clinical.write") && <Button size="sm" onClick={() => nav(`/treatment-plans/new?patient=${p.id}`)}>New</Button>}>
-                <RecordList path={`/api/treatment-plans${qs({ patientId: p.id })}`} empty="No treatment plans" onOpen={(x) => nav(`/treatment-plans/${x.id}`)} render={(x) => <><div className="grow"><div className="strong truncate">{x.title}</div><div className="small muted">{x.plan_no} · est. {inr(x.estimate_paise)}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-              <Card title="Prescriptions" flush actions={can("clinical.write") && <Button size="sm" onClick={() => nav(`/prescriptions/new?patient=${p.id}`)}>New</Button>}>
-                <RecordList path={`/api/prescriptions${qs({ patientId: p.id })}`} empty="No prescriptions" onOpen={(x) => nav(`/prescriptions/${x.id}`)} render={(x) => <><div className="grow"><div className="strong">{x.rx_no}</div><div className="small muted">{fmtDate(x.rx_date)} · {x.doctor_name}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-              <Card title="Referrals" flush actions={can("clinical.write") && <Button size="sm" onClick={() => nav(`/referrals/new?patient=${p.id}`)}>New</Button>}>
-                <RecordList path={`/api/referrals${qs({ patientId: p.id })}`} empty="No referrals" onOpen={(x) => nav(`/referrals/${x.id}`)} render={(x) => <><div className="grow"><div className="strong truncate">{x.specialist_name}</div><div className="small muted">{x.ref_no} · {fmtDate(x.ref_date)}</div></div><StatusBadge status={x.status} /></>} />
-              </Card>
-            </div>
-          )}
-          {tab === "history" && clinical && <div className="grid grid-2"><MedicalHistoryPanel patientId={p.id} /><DentalHistoryPanel patientId={p.id} /></div>}
-          {tab === "documents" && <AttachmentsPanel patientId={p.id} />}
           {tab === "billing" && (
-            <Card flush title="Invoices" actions={can("billing.write") && <Button size="sm" variant="primary" onClick={() => nav(`/billing?patient=${p.id}`)}>New bill / payment</Button>}>
-              <Async q={bills}>{(d) => <DataTable rows={d.invoices} rowKey={(i) => i.id} onRowClick={(i) => nav(`/invoices/${i.id}`)} empty={<Empty title="No invoices" />} columns={[
-                { key: "n", label: "Invoice", primary: true, render: (i) => <><div className="cell-main">{i.invoice_no}</div><div className="cell-sub">{fmtDate(i.invoice_date)}</div></> },
+            <Card flush title="Bills" actions={can("billing.write") && <Button size="sm" variant="primary" onClick={() => nav(`/billing?patient=${p.id}`)}>New bill</Button>}>
+              <Async q={bills}>{(d) => <DataTable rows={d.invoices} rowKey={(i) => i.id} onRowClick={(i) => nav(`/bills/${i.id}`)} empty={<Empty title="No bills yet" />} columns={[
+                { key: "n", label: "Bill", primary: true, render: (i) => <><div className="cell-main">{i.invoice_no}</div><div className="cell-sub">{fmtDate(i.invoice_date)}</div></> },
                 { key: "t", label: "Total", className: "right num", render: (i) => inr(i.total_paise) },
-                { key: "p", label: "Paid", className: "right num", render: (i) => inr(i.paid_paise) },
+                { key: "p", label: "Paid", className: "right num", render: (i) => inr(Math.max(0, i.paid_paise)) },
                 { key: "b", label: "Balance", className: "right num", render: (i) => inr(Math.max(0, i.balance_paise)) },
-                { key: "s", label: "Status", render: (i) => i.status === "void" ? <StatusBadge status="void" /> : i.balance_paise <= 0 ? <Badge tone="ok">Paid</Badge> : i.paid_paise > 0 ? <Badge tone="warn">Partial</Badge> : <Badge tone="danger">Unpaid</Badge> },
-              ]} />}</Async>
-            </Card>
-          )}
-          {tab === "appointments" && (
-            <Card flush title="Appointments" actions={can("appointments.write") && <Button size="sm" onClick={() => nav(`/appointments?new=1&patient=${p.id}`)}>Book</Button>}>
-              <Async q={appts}>{(d) => <DataTable rows={d.appointments} rowKey={(a) => a.id} empty={<Empty title="No appointments" />} columns={[
-                { key: "d", label: "Date", primary: true, render: (a) => <><div className="cell-main">{fmtDate(a.date)} · {a.start_time}</div><div className="cell-sub">{a.appt_no}</div></> },
-                { key: "doc", label: "Doctor", render: (a) => a.doctor_name ?? "Any" },
-                { key: "r", label: "Reason", render: (a) => a.reason || "—" },
-                { key: "s", label: "Status", render: (a) => <ApptBadge status={a.status} /> },
+                { key: "s", label: "Status", render: (i) => i.status === "void" ? <StatusBadge status="void" /> : i.balance_paise <= 0 ? <Badge tone="ok">Paid</Badge> : i.paid_paise > 0 ? <Badge tone="warn">Part paid</Badge> : <Badge tone="danger">Unpaid</Badge> },
               ]} />}</Async>
             </Card>
           )}
         </div>
-        <NewChartModal open={newChart} onClose={() => setNewChart(false)} patientId={p.id} />
       </>
     )}</Async>
   );

@@ -2,7 +2,7 @@
 
 The clinic website can send appointment requests straight into the system. Requests arrive as **Pending** appointments (Appointments → filter "Pending", and a banner on the dashboard); the front desk confirms or declines them. The website can never read patient data.
 
-Base URL: `https://cms.drmarudhamanidental.com`
+Base URL: `https://cms.drmarudhamani.in`
 
 ## Endpoints
 
@@ -78,7 +78,7 @@ Only origins listed in `WEBSITE_ORIGINS` (`wrangler.jsonc` → `env.production.v
   <p id="appt-msg" role="status"></p>
 </form>
 <script>
-  const API = "https://cms.drmarudhamanidental.com";
+  const API = "https://cms.drmarudhamani.in";
   const form = document.getElementById("appt");
   const msg = document.getElementById("appt-msg");
   async function loadSlots() {
@@ -124,7 +124,7 @@ A backend can call `POST /api/public/appointment-requests` with the header `X-AP
 // Google Apps Script; store the key in Script Properties, not in the code.
 function sendToClinic(data) {
   const key = PropertiesService.getScriptProperties().getProperty("CLINIC_API_KEY");
-  const res = UrlFetchApp.fetch("https://cms.drmarudhamanidental.com/api/public/appointment-requests", {
+  const res = UrlFetchApp.fetch("https://cms.drmarudhamani.in/api/public/appointment-requests", {
     method: "post", contentType: "application/json", muteHttpExceptions: true,
     headers: { "X-API-Key": key },
     payload: JSON.stringify({ ...data, consent: true, website: "" }),

@@ -62,6 +62,7 @@ export function registerAuth(r: Router) {
       idleMinutes: sec.sessionIdleMinutes,
       clinic: clinic ? JSON.parse(clinic.value) : {},
       env: c.env.APP_ENV,
+      storage: { documents: !!c.env.FILES, backups: !!c.env.BACKUPS },
     });
   });
 

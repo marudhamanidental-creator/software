@@ -10,8 +10,8 @@ const email = z.union([z.literal(""), z.string().trim().max(200).email("Enter a 
 
 // Settings each have their own schema so only known keys and types are stored.
 const SETTINGS_SCHEMAS = {
-  clinic: z.object({ name: str(), shortName: str(), address: str(400), phone: str(40), email: str(), gstin: str(20), website: str(), hours: str() }),
-  billing: z.object({ receptionistMaxDiscountPct: z.number().int().min(0).max(100), taxEnabled: z.boolean(), invoicePrefix: str(10), receiptPrefix: str(10), autoPrintReceipt: z.boolean(), receiptFooter: str(200) }),
+  clinic: z.object({ name: str(), shortName: str(), address: str(400), phone: str(40), email: str(), gstin: z.string().trim().toUpperCase().regex(/^$|^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, "Enter a valid 15-character GSTIN, e.g. 33ABCDE1234F1Z5"), website: str(), hours: str() }),
+  billing: z.object({ receptionistMaxDiscountPct: z.number().int().min(0).max(100), taxEnabled: z.boolean(), taxInclusive: z.boolean().default(true), defaultGstBp: z.number().int().refine((v) => [0, 500, 1200, 1800, 2800].includes(v), "Choose 0, 5, 12, 18 or 28%").default(1800), sacCode: z.string().trim().regex(/^\d{0,8}$/, "SAC code is digits only").default("999312"), invoicePrefix: str(10), receiptPrefix: str(10), autoPrintReceipt: z.boolean(), receiptFooter: str(200) }),
   appointments: z.object({ slotMinutes: z.number().int().min(5).max(120), open: z.string().regex(/^\d{2}:\d{2}$/), close: z.string().regex(/^\d{2}:\d{2}$/), closedSundays: z.array(z.number().int().min(1).max(5)).max(5), emailReminders: z.boolean().optional() }),
   backup: z.object({ dayOfMonth: z.number().int().min(1).max(28), hourUtc: z.number().int().min(0).max(23), keepFullBackups: z.number().int().min(1).max(24), keepSummaries: z.number().int().min(1).max(60), adminEmails: z.array(z.string().trim().email()).max(5), linkTtlHours: z.number().int().min(1).max(72), enabled: z.boolean() }),
   storage: z.object({ budgetBytes: z.number().int().min(50 * 1024 * 1024).max(100 * 1024 ** 3), warnPct: z.array(z.number().int().min(1).max(100)).length(3), maxUploadBytes: z.number().int().min(100 * 1024).max(25 * 1024 * 1024) }),
@@ -205,6 +205,17 @@ export function registerAdmin(r: Router) {
       auditStmt(c, "catalogue_updated", "treatment_catalogue", c.params.id, before, b),
     ]);
     return json({ ok: true });
+  });
+
+  /** Set one GST rate on every treatment in the price list (e.g. 18%). Audited with the previous rates. */
+  r.put("/api/catalogue-gst", "catalogue.write", async (c) => {
+    const b = await readJson(c.req, z.object({ taxBp: z.number().int().refine((v) => [0, 500, 1200, 1800, 2800].includes(v), "Choose 0, 5, 12, 18 or 28%") }));
+    const before = await all<{ id: string; tax_bp: number }>(c.env.DB, "SELECT id, tax_bp FROM treatment_catalogue WHERE tax_bp <> ?", b.taxBp);
+    await runBatch(c.env.DB, [
+      c.env.DB.prepare("UPDATE treatment_catalogue SET tax_bp = ?, updated_at = ? WHERE tax_bp <> ?").bind(b.taxBp, nowIso(), b.taxBp),
+      auditStmt(c, "catalogue_gst_all", "treatment_catalogue", "*", { changed: before }, b),
+    ]);
+    return json({ ok: true, changed: before.length });
   });
 
   // ─────────── Audit logs (read-only; table is append-only at the database level) ───────────

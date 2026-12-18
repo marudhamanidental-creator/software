@@ -14,8 +14,8 @@ export async function queueEmail(env: Env, to: string, subject: string, html: st
 }
 
 /** Sends one email through Resend's HTTPS API. Returns null on success or an error string. */
-async function send(env: Env, to: string, subject: string, html: string, text: string): Promise<string | null> {
-  if (!env.RESEND_API_KEY) return "Email provider not configured (RESEND_API_KEY)";
+export async function sendNow(env: Env, to: string, subject: string, html: string, text: string): Promise<string | null> {
+  if (!env.RESEND_API_KEY) return "Email provider not configured (RESEND_API_KEY secret is missing)";
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -41,15 +41,18 @@ export async function deliverOutbox(env: Env, onlyId?: string): Promise<{ sent: 
       await env.DB.prepare("UPDATE email_outbox SET status='logged', attempts=attempts+1, last_error='Development: no email provider; message logged only' WHERE id=?").bind(r.id).run();
       continue;
     }
-    const err = await send(env, String(r.to_addr), String(r.subject), String(r.html), String(r.text_body));
+    const err = await sendNow(env, String(r.to_addr), String(r.subject), String(r.html), String(r.text_body));
     const attempts = Number(r.attempts) + 1;
     if (!err) {
       await env.DB.prepare("UPDATE email_outbox SET status='sent', attempts=?, sent_at=?, last_error='' WHERE id=?").bind(attempts, nowIso(), r.id).run();
+      // A backup email that got through on a later retry: show it as sent on the backup too.
+      if (r.kind === "backup_success" && r.ref_id) await env.DB.prepare("UPDATE backups SET email_status='sent' WHERE id=?").bind(r.ref_id).run();
       sent++;
     } else {
       const giveUp = attempts >= 8;
       const next = new Date(Date.now() + Math.min(24, 2 ** attempts) * 3600_000 / 4).toISOString();
       await env.DB.prepare("UPDATE email_outbox SET status=?, attempts=?, last_error=?, next_attempt_at=? WHERE id=?").bind(giveUp ? "failed" : "pending", attempts, err, next, r.id).run();
+      if (giveUp && r.kind === "backup_success" && r.ref_id) await env.DB.prepare("UPDATE backups SET email_status='failed' WHERE id=? AND email_status <> 'sent'").bind(r.ref_id).run();
       failed++;
     }
   }

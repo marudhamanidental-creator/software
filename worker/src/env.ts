@@ -1,8 +1,9 @@
 export interface Env {
   DB: D1Database;
   RESTORE_DB: D1Database;
-  FILES: R2Bucket;
-  BACKUPS: R2Bucket;
+  /** Optional: R2 file storage. Without it, document uploads and cloud backups are switched off (free tier). */
+  FILES?: R2Bucket;
+  BACKUPS?: R2Bucket;
   ASSETS: Fetcher;
   APP_ENV: "development" | "production";
   APP_ORIGIN: string;
